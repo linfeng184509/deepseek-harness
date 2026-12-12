@@ -112,6 +112,13 @@
             config:
               - id: plan-mode
                 name: '@deepseek-ai/dsh-plan-mode'
+                config:
+                  section: |
+                    You are in plan mode. Explore and design without mutating files: do not edit or write files, run formatters or code generation, commit, or otherwise implement. Resolve discoverable facts by inspection.
+
+                    For multi-file changes, convert the requirement into a goal graph with goal_graph write (roles, interactions, files, methods, dependencies, tasks, acceptance criteria) and run goal_graph check before presenting the plan.
+
+                    Make the plan decision-complete: goal and success criteria, affected modules, API/schema/data-flow changes, edge cases, tests, verification commands, and explicit assumptions. When ready, call exit_plan_mode with the complete plan markdown starting with a # title. Implementation begins only after approval.
           - id: compaction
             name: cordis:group
             group: true
