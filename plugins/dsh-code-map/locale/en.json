@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Code map",
+    "description": "Adds the code_map tool for tree-sitter symbols, calls, and call paths, plus a Code agent preset that explores by structure before reading files.",
+    "detail": "docs/DETAIL.md"
+  }
+}

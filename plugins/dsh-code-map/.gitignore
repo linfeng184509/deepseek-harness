@@ -1,0 +1,3 @@
+.tmp-state/
+node_modules/
+smoke.out.txt

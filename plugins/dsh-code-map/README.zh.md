@@ -1,0 +1,138 @@
+---
+description: "从 o143code code-map 子系统移植到 DeepSeek Harness 的 tree-sitter 代码地图、目标图、项目地图与 Code agent 预设。"
+---
+
+# dsh-code-map
+
+[English](README.md) | 中文
+
+这是一个 DeepSeek Harness 插件包：用 tree-sitter 索引会话工作区并持久化语法树，提供结构分析工具和一个由目标图驱动的「Code agent」预设。它重构自 [o143code](https://github.com/linfeng184509/opencode-1.4.3-x) 的 `code-map` 子系统和 `code` agent，并按 DSH 的工具、预设与沙箱模型重新实现。
+
+## 提供什么
+
+### `code_map`
+
+一个只读工具，底层是每工作区一份 SQLite 索引与持久化语法树：
+
+| 操作 | 结果 |
+| --- | --- |
+| `getSymbols` | 文件内声明（JSON；范围 0 基）。 |
+| `callees` | 符号的项目内/外部调用，带分支条件。 |
+| `trace` | 两个符号之间的最短内部调用路径。 |
+| `flow` | 文件或目录的 Mermaid 流程图。 |
+| `callers` | 入边调用方，支持 offset/limit 分页。 |
+| `metrics` | 行数、参数数、圈复杂度、嵌套深度。 |
+| `control_flow` | 块/边控制流报告，含调用点、返回、抛出与诊断。 |
+| `roles` | 角色、职责、交互、入口点。 |
+| `flow_domain` | 业务域关键字 → 调用图连通分量的 Mermaid 子流程。 |
+| `find` | 按名字子串与可选文件/carrier 查找符号。 |
+| `context` | 某行所在符号及上下文源码行。 |
+| `impact` | 以符号为中心、有界深度的调用方与被调用方。 |
+| `stats` | 索引计数与最近索引时间。 |
+| `summary` | 出度最高的符号及其声明文件。 |
+| `tour` | 从入口点沿调用边生成的有界阅读路线。 |
+| `chunk` | 单文件基于符号的源码分块。 |
+| `neighbors` | 符号的项目内出边。 |
+| `nouns` | 单文件名词索引。 |
+| `files_by_nouns` | 按查询名词给文件排序。 |
+
+### `project_map`
+
+项目快照、分层/领域地图、单域详情、文件列表、runbook、测试指南、嵌套项目（`map`、`layers`、`domain`、`list_files`、`runbook`、`testing_guide`、`projects`）。runbook 识别 npm/pnpm/yarn/bun、Cargo、Go、Python（pip/poetry/uv）、Maven、Gradle。全部确定性计算，不调用语言模型。
+
+### `change_effect`
+
+运行 `git status`，对每个变更文件与 `HEAD` 做符号级 diff（added/removed/modified/moved/renamed），并列出索引中调用这些变更声明的文件。
+
+### `generate_tests`
+
+为 TypeScript/JavaScript（vitest 或 jest）、Python（pytest）、Go、Rust 生成分支驱动的测试骨架。只生成起始代码，断言需要补全并运行。
+
+### `goal_graph`
+
+把需求转成可实施的目标图，并用代码校验：
+
+- `write`：需求、验收标准、角色、交互、文件、方法、依赖、有序任务。
+- `read`：读取已存图与依赖顺序。
+- `check`：闭合性（角色有载体、交互有方法、AC 全覆盖、依赖无环）。
+- `verify`：索引 + AST 校验每个文件已索引、角色载体是 class/interface、方法在其载体下存在。
+
+**Code agent** 预设在此之上实现原 code agent 的闭环：需求澄清 → 写目标图并 check → 计划模式呈现 → 按依赖顺序实现图节点 → goal_graph verify → 项目测试 → 独立复审。完成证据 = 目标图 verified + 测试通过。
+
+### AST 树与增量解析
+
+每个已索引文件保存 gzip 压缩的序列化语法树。树是一致性审计的真值源：从树重新推导符号并与符号表比对，发现漂移后可从树修复。文件编辑时复用上一棵内存树，通过计算 `tree.edit` 做增量解析；`persistTrees: false` 只关闭持久化。
+
+领域/分层派生索引写在数据库旁（`derived/<workspace>/domain-index.json.gz` 与 `layers.json`）。
+
+## 安装
+
+本插件是仓库内的本地包。可在 **插件 → 添加插件** 中选择该目录，或使用 `plugin_manager`：
+
+```text
+action: install_bundle
+target: D:\browser_download\dsh\deepseek-harness\plugins\dsh-code-map
+```
+
+安装后会启用 Host 行 `code-map`，并新增「Code agent」预设。已有会话保留其插件版本，请新建会话后使用新预设。本地链接包只加载一次：修改插件 JavaScript 后需重启 DSH，Host 才会加载新的模块代。
+
+## 使用
+
+```text
+code_map operation=getSymbols file_path=packages/core/tools/src/schema.ts
+code_map operation=callees file_path=packages/lsp/lsp/src/index.ts symbol_name=registerProvider
+code_map operation=trace file_path=apps/cli/src/bin.ts symbol_name="main -> run"
+code_map operation=callers file_path=packages/lsp/lsp/src/index.ts symbol_name=query
+code_map operation=metrics file_path=packages/core/tools/src/schema.ts
+code_map operation=control_flow file_path=packages/lsp/lsp/src/index.ts symbol_name=query carrier=Lsp
+code_map operation=roles file_path=packages/lsp/lsp/src/index.ts
+code_map operation=flow file_path=packages/core/tools/src/flowchart.ts format=md
+project_map operation=runbook
+generate_tests file_path=packages/lsp/lsp/src/index.ts symbol_name=finalExtension
+```
+
+渲染结果中的行号从 1 开始；`getSymbols` 返回的 JSON 里 `Symbol.range` 从 0 开始（与 tree-sitter 一致）。外部调用目标带 `package`，项目内目标不带。
+
+预设方面，在会话预设列表中选择「Code agent」即可。
+
+## 配置
+
+| 字段 | 默认值 | 含义 |
+| --- | --- | --- |
+| `indexBudgetMs` | `15000` | 单次完整索引的时间预算。 |
+| `queryBudgetMs` | `2500` | 工具调用前台等待预算，其余后台继续。 |
+| `maxFiles` | `8000` | 发现文件数上限。 |
+| `maxFileBytes` | `300000` | 超过该大小的文件跳过并报告。 |
+| `maxDirectoryDepth` | `16` | 发现深度上限。 |
+| `stateDir` | `$DSH_HOME/code-map` | 每工作区数据库、目标图与派生缓存目录。 |
+| `excludes` | `[]` | 额外跳过的工作区相对目录（`.gitignore` 仍生效）。 |
+| `useGitignore` | `true` | 发现时遵循 `.gitignore`。 |
+| `indexTestCalls` | `false` | 是否抽取测试/fixture 目录内的调用边。 |
+| `persistTrees` | `true` | 保存 gzip 压缩语法树，用于校验与一致性修复。 |
+| `watchFs` | `true` | DSH 通过 `fs/observed` 观察到写入后增量重建索引。 |
+
+## 支持语言
+
+TypeScript、TSX、JavaScript/JSX、Python、Go、Rust、Java、Kotlin、C、C++、Ruby、PHP、Bash、PowerShell。语法包以 wasm 形式随包提供（见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；其它语言会被跳过并报告。
+
+## 安全与限制
+
+- 索引直接读取工作区源码，不经过 DSH 文件服务，因此不继承其策略；它只读会话工作区内的文件，只写自己的状态目录。
+- `flow`、`flow_domain`、`generate_tests` 直接解析源码；其余操作走索引。
+- 跨文件解析顺序为：同文件 → carrier → import 作用域 → 全库唯一；同名多候选时不连边。
+- 只索引模块级变量/常量；函数内局部变量不进入符号表。
+- 只有当调用接收者来自**已声明**的包导入时才记录外部边；未声明包不连边，已解析版本以 `package@version` 标注外部符号。
+- 测试/fixture 的调用边默认跳过（`indexTestCalls: false`），但保留其符号。
+- 控制流是结构化块/边轮廓，不包含原实现的完整污点/def-use 数据流。
+- 领域/分层分类是确定性的路径启发式；原 `get_domain_summary` 会调用 LLM，本移植不调用。
+- 持久化语法树与调用图会让状态库明显变大；大仓库可用 `excludes` 收窄范围。
+
+## 开发
+
+```sh
+npm test            # node --test，单进程
+node scripts/smoke.mjs
+node scripts/codemap-cli.mjs <dir> stats
+```
+
+机制分析、原项目映射与验证记录见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

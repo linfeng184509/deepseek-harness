@@ -1,0 +1,40 @@
+{
+  "name": "dsh-code-map",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Complete tree-sitter code map, persisted ASTs, goal graph, project map, and Code agent preset for the DeepSeek Harness.",
+  "license": "MIT",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "vendor",
+    "cordis.patch.yml",
+    "locale",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-isolation=none \"test/*.test.mjs\"",
+    "smoke": "node scripts/smoke.mjs",
+    "cli": "node scripts/codemap-cli.mjs"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

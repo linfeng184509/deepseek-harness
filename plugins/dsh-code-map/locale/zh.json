@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "代码地图",
+    "description": "提供 code_map 工具，用 tree-sitter 索引符号、调用边与调用路径，并附带“先看结构、再读文件”的代码 Agent 预设。",
+    "detail": "docs/DETAIL.md"
+  }
+}
