@@ -7,6 +7,8 @@ import { deserializeTree, encodeTreeBlob, decodeTreeBlob, serializeTree } from '
 import {
   GoalGraphStore,
   checkGraph,
+  executionPlan,
+  formatExecutionPlan,
   formatVerify,
   topologicalOrder,
   validateGraph,
@@ -170,6 +172,24 @@ test('verifyGraph checks roles and methods against AST symbols', async () => {
   })
 })
 
+test('write captures a baseline so mislabelled create is a mismatch', async () => {
+  await withWorkspace(async (workspace, index) => {
+    await index.ensureIndexed()
+    const store = new GoalGraphStore(workspace.stateDir)
+    const ctx = { workingDirectory: { ensure: async () => workspace.root } }
+    const tool = createGoalGraphTool({ ctx, indexFor: () => index, store })
+    const signal = new AbortController().signal
+    const agent = { id: 'session-baseline' }
+    const graph = sampleGraph()
+    graph.files[0].change = 'create'
+    const written = await tool.execute({ operation: 'write', graph }, { agent, signal })
+    assert.match(written, /Goal graph written/)
+    const verified = await tool.execute({ operation: 'verify' }, { agent, signal })
+    assert.match(verified, /mismatch/)
+    assert.match(verified, /already existed when the graph was written/)
+  })
+})
+
 test('goal_graph tool writes, reads, checks, and verifies', async () => {
   await withWorkspace(async (workspace, index) => {
     await index.ensureIndexed()
@@ -183,12 +203,81 @@ test('goal_graph tool writes, reads, checks, and verifies', async () => {
     assert.match(written, /Dependency order: F2 -> F1/)
     const read = await tool.execute({ operation: 'read' }, { agent, signal })
     assert.match(read, /Requirement: Greet a person/)
+    assert.match(read, /a\.ts \(modify\)/)
     const checked = await tool.execute({ operation: 'check' }, { agent, signal })
     assert.match(checked, /ok/)
+    const plan = await tool.execute({ operation: 'plan' }, { agent, signal })
+    assert.match(plan, /Execution plan: 2 step\(s\)/)
+    assert.ok(plan.indexOf('b.ts') < plan.indexOf('a.ts'), plan)
+    const mermaid = await tool.execute({ operation: 'graph' }, { agent, signal })
+    assert.match(mermaid, /```mermaid\nflowchart LR/)
+    assert.match(mermaid, /subgraph roles/)
+    assert.match(mermaid, /subgraph files/)
+    assert.match(mermaid, /implements/)
     const verified = await tool.execute({ operation: 'verify' }, { agent, signal })
     assert.match(verified, /Goal graph verify: verified/)
     const rejected = await tool.execute({ operation: 'write', graph: { version: 1 } }, { agent, signal })
     assert.match(rejected, /Goal graph rejected/)
     assert.match(rejected, /roles\[0\]|acs must be an array/)
+  })
+})
+
+test('change type is validated and defaults to modify', () => {
+  const graph = sampleGraph()
+  graph.files[0].change = 'create'
+  graph.files[1].change = 'delete'
+  const valid = validateGraph(graph)
+  assert.deepEqual(valid.errors, [])
+  assert.equal(valid.graph.files[0].change, 'create')
+
+  const invalid = sampleGraph()
+  invalid.files[0].change = 'rename'
+  const rejected = validateGraph(invalid)
+  assert.ok(rejected.errors.some(error => error.includes('files[0].change must be one of create, modify, delete')))
+
+  const defaulted = validateGraph(sampleGraph())
+  assert.equal(defaulted.graph.files[0].change, 'modify')
+})
+
+test('executionPlan orders dependencies first and defers deletions', () => {
+  const graph = sampleGraph()
+  graph.files[0].change = 'create'
+  graph.files[1].change = 'delete'
+  graph.tasks[0].fileIds = ['F1', 'F2']
+  const plan = executionPlan(graph)
+  assert.ok(plan)
+  assert.deepEqual(plan.steps.map(step => step.path), ['a.ts', 'b.ts'])
+  assert.equal(plan.steps[0].change, 'create')
+  assert.equal(plan.steps[1].change, 'delete')
+  assert.equal(plan.deletesDeferred, 1)
+  const text = formatExecutionPlan(plan)
+  assert.match(text, /1\. a\.ts \[create\]/)
+  assert.match(text, /scheduled last/)
+})
+
+test('verifyGraph enforces create and delete against the index', async () => {
+  await withWorkspace(async (_workspace, index) => {
+    await index.ensureIndexed()
+
+    const create = sampleGraph()
+    create.files[0].change = 'create'
+    create.files[0].path = 'new-file.ts'
+    create.roles = []
+    create.interactions = []
+    create.methods = []
+    create.files = [{ id: 'F1', path: 'new-file.ts', change: 'create', dependsOn: [] }]
+    create.tasks = [{ id: 'T1', order: 1, fileIds: ['F1'], methodIds: [], acs: ['AC-1'] }]
+    const pending = await verifyGraph(create, index)
+    assert.equal(pending.status, 'not_started')
+
+    const remove = sampleGraph()
+    remove.roles = []
+    remove.interactions = []
+    remove.methods = []
+    remove.files = [{ id: 'F2', path: 'b.ts', change: 'delete', dependsOn: [] }]
+    remove.tasks = [{ id: 'T1', order: 1, fileIds: ['F2'], methodIds: [], acs: ['AC-1'] }]
+    const stillThere = await verifyGraph(remove, index)
+    assert.equal(stillThere.status, 'mismatch')
+    assert.match(formatVerify(stillThere), /still indexed/)
   })
 })

@@ -52,12 +52,14 @@ Branch-driven test skeleton for TypeScript/JavaScript (vitest or jest), Python (
 
 Turns the requirement into an implementable target graph and verifies it against the code:
 
-- `write`: requirement, acceptance criteria, roles, interactions, files, methods, dependencies, and ordered tasks.
+- `write`: requirement, acceptance criteria, roles, interactions, files (with create/modify/delete), methods, dependencies, and ordered tasks.
 - `read`: the stored graph and dependency order.
-- `check`: closure (role carriers, interaction methods, AC coverage, acyclic dependencies).
-- `verify`: index and AST check; each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method under a different carrier). Files must be indexed, role carriers must be class/interface declarations, and methods must exist under their carrier. Only a fully ok graph verifies.
+- `check`: closure (role carriers, interaction methods, AC coverage, a scheduled task for every created or deleted file, acyclic dependencies).
+- `plan`: dependency-ordered execution plan; deletions are deferred to the end in reverse dependency order.
+- `graph`: Mermaid flowchart (roles -> carrier files -> methods -> interactions plus file dependencies) with create/modify/delete styling.
+- `verify`: index and AST check; each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method under a different carrier). Files must be indexed unless marked for deletion, role carriers must be class/interface declarations, methods must exist under their carrier, deletion targets must be gone, and roles sharing an interaction must be connected by a call path. `write` records whether each file already existed, so `create` on a pre-existing file is a mismatch. Only a fully ok graph verifies.
 
-The **Code agent** preset implements the reference agent's loop on top of it: clarify the requirement, write and check the goal graph, present it through plan mode, implement the graph's nodes in dependency order, verify the graph, run project tests, then request an independent review. Completion evidence is a verified graph plus passing tests.
+The **Code agent** preset implements the reference agent's loop on top of it: clarify the requirement, write and check the goal graph, get an independent plan review, present it through plan mode, build the execution plan, implement the graph's nodes in dependency order, verify the graph, run project tests, request an independent review, and report the graph visually. Completion evidence is a verified graph plus passing tests.
 
 ### AST trees and incremental parsing
 

@@ -16,6 +16,9 @@ export const GRAPH_VERSION = 1
 
 const ID_COLLECTIONS = ['acs', 'roles', 'interactions', 'files', 'methods', 'tasks']
 
+/** File operations a target graph can request. */
+export const FILE_CHANGES = ['create', 'modify', 'delete']
+
 /**
  * Read an array property, rejecting non-arrays.
  * @param {object} graph Graph document.
@@ -63,6 +66,17 @@ function normalizeGraph(input) {
   for (const task of graph.tasks ?? []) {
     if (task.fileIds === undefined && Array.isArray(task.files)) task.fileIds = task.files
     if (task.methodIds === undefined && Array.isArray(task.methods)) task.methodIds = task.methods
+  }
+  for (const file of graph.files ?? []) {
+    if (file.change === undefined) {
+      for (const alias of ['changeType', 'op', 'operation', 'status']) {
+        if (typeof file[alias] === 'string') {
+          file.change = file[alias]
+          break
+        }
+      }
+    }
+    if (file.change === undefined) file.change = 'modify'
   }
   return graph
 }
@@ -131,6 +145,9 @@ export function validateGraph(input) {
   }
   for (const [index, file] of (graph.files ?? []).entries()) {
     if (typeof file.path !== 'string' || file.path === '') errors.push(`files[${index}].path must be a non-empty workspace-relative path`)
+    if (!FILE_CHANGES.includes(file.change)) {
+      errors.push(`files[${index}].change must be one of ${FILE_CHANGES.join(', ')}; received ${JSON.stringify(file.change)}`)
+    }
     for (const [depIndex, dependency] of (file.dependsOn ?? []).entries()) {
       assertRef(`files[${index}] ("${file.id}")`, `dependsOn[${depIndex}]`, dependency, ids.files, 'files[].id')
     }
@@ -207,8 +224,15 @@ export function checkGraph(graph) {
     if ((role.interactions ?? []).length === 0) issues.push(`role "${role.name}" declares no interaction`)
   }
   for (const interaction of graph.interactions ?? []) {
-    if (!methods.some(method => method.implements === interaction.id)) {
+    const implementing = methods.filter(method => method.implements === interaction.id)
+    if (implementing.length === 0) {
       issues.push(`interaction "${interaction.name}" has no implementing method`)
+      continue
+    }
+    // The interaction's exchanged data must land on the method's input/output.
+    if (typeof interaction.data === 'string' && interaction.data.trim() !== ''
+      && implementing.every(method => !method.input && !method.output)) {
+      issues.push(`interaction "${interaction.name}" declares data but its method declares no input or output`)
     }
   }
   for (const file of files) {
@@ -219,12 +243,175 @@ export function checkGraph(graph) {
     if (!usedByRole && !usedByMethod && !usedByDependency && !usedByTask) {
       issues.push(`file "${file.path}" is not referenced by any role, method, dependency, or task`)
     }
+    // Created and deleted files are explicit operations and must be scheduled;
+    // a modify entry may only express a dependency on an unchanged file.
+    if ((file.change === 'create' || file.change === 'delete') && !usedByTask) {
+      issues.push(`file "${file.path}" (${file.change}) is not scheduled by any task.fileIds`)
+    }
+    if (file.change === 'delete' && usedByMethod) {
+      issues.push(`file "${file.path}" is deleted but still declares methods`)
+    }
   }
   const orders = (graph.tasks ?? []).map(task => task.order)
   if (new Set(orders).size !== orders.length) issues.push('task order values are not unique')
   const dependencyOrder = topologicalOrder(graph)
   if (dependencyOrder === undefined) issues.push('file dependencies contain a cycle')
   return { issues, ok: issues.length === 0 }
+}
+
+/**
+ * Build a dependency-ordered execution plan.
+ *
+ * Files are emitted in dependency order (a file after everything it depends
+ * on). Deletions are deferred until the end and emitted in reverse dependency
+ * order, so dependents disappear before the file they depend on.
+ * @param {object} graph Validated graph.
+ * @returns {{steps: object[], order: string[], deletesDeferred: number} | undefined} Plan, or undefined on a cycle.
+ */
+export function executionPlan(graph) {
+  const order = topologicalOrder(graph)
+  if (order === undefined) return undefined
+  const fileById = new Map((graph.files ?? []).map(file => [file.id, file]))
+  const methods = graph.methods ?? []
+  const tasks = [...(graph.tasks ?? [])].sort((left, right) => left.order - right.order)
+  const steps = []
+  const emit = fileId => {
+    const file = fileById.get(fileId)
+    if (file === undefined) return
+    const fileMethods = methods.filter(method => method.fileId === fileId)
+    const fileTasks = tasks.filter(task => (task.fileIds ?? []).includes(fileId))
+    const acs = [...new Set(fileTasks.flatMap(task => task.acs ?? []))]
+    steps.push({
+      order: steps.length + 1,
+      fileId,
+      path: file.path,
+      change: file.change ?? 'modify',
+      dependsOn: file.dependsOn ?? [],
+      methods: fileMethods.map(method => ({
+        id: method.id,
+        name: method.name,
+        carrier: method.carrier,
+        implements: method.implements,
+        input: method.input,
+        output: method.output,
+      })),
+      tasks: fileTasks.map(task => ({ id: task.id, order: task.order, acs: task.acs ?? [] })),
+      acs,
+    })
+  }
+  const deletes = []
+  for (const fileId of order) {
+    if ((fileById.get(fileId)?.change ?? 'modify') === 'delete') deletes.push(fileId)
+    else emit(fileId)
+  }
+  for (const fileId of deletes.slice().reverse()) emit(fileId)
+  return { steps, order, deletesDeferred: deletes.length }
+}
+
+/**
+ * Render an execution plan as text.
+ * @param {{steps: object[], deletesDeferred: number}} plan Execution plan.
+ * @returns {string} Text form.
+ */
+export function formatExecutionPlan(plan) {
+  const lines = [`Execution plan: ${plan.steps.length} step(s)`]
+  for (const step of plan.steps) {
+    const suffix = step.change === 'modify' ? '' : ` [${step.change}]`
+    lines.push(`${step.order}. ${step.path}${suffix}`)
+    if (step.dependsOn.length > 0) lines.push(`   after: ${step.dependsOn.join(', ')}`)
+    for (const method of step.methods) {
+      const carrier = method.carrier === undefined ? '' : `${method.carrier}.`
+      const inputs = method.input ?? '?'
+      const outputs = method.output ?? '?'
+      lines.push(`   method ${method.id}: ${carrier}${method.name} implements ${method.implements ?? '-'} (${inputs} -> ${outputs})`)
+    }
+    for (const task of step.tasks) lines.push(`   task ${task.id} (order ${task.order}) acs=[${task.acs.join(', ')}]`)
+  }
+  if (plan.deletesDeferred > 0) {
+    lines.push(`Note: ${plan.deletesDeferred} deletion(s) are scheduled last, in reverse dependency order.`)
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Render a graph as a Mermaid flowchart.
+ *
+ * Roles point at their carrier files, files at their methods, methods at the
+ * interactions they implement, and files at their dependencies. Node styling
+ * marks create/modify/delete.
+ * @param {object} graph Validated graph.
+ * @returns {string} Mermaid document.
+ */
+export function formatGraphMermaid(graph) {
+  const safe = value => String(value ?? '').replace(/"/g, '&quot;').replace(/\n/g, ' ').replace(/\|/g, '&#124;')
+  const roles = graph.roles ?? []
+  const files = graph.files ?? []
+  const methods = graph.methods ?? []
+  const interactions = graph.interactions ?? []
+  const lines = ['flowchart LR']
+  if (roles.length > 0) {
+    lines.push('  subgraph roles["Roles"]')
+    for (const role of roles) lines.push(`    ${nodeId('role', role.id)}["${safe(role.name)}<br/>${safe(role.responsibility ?? '')}"]`)
+    lines.push('  end')
+  }
+  if (files.length > 0) {
+    lines.push('  subgraph files["Files"]')
+    for (const file of files) {
+      lines.push(`    ${nodeId('file', file.id)}["${safe(file.path)}<br/>${safe(file.change ?? 'modify')}"]`)
+    }
+    lines.push('  end')
+  }
+  if (methods.length > 0) {
+    lines.push('  subgraph methods["Methods"]')
+    for (const method of methods) {
+      const label = `${method.carrier === undefined ? '' : `${method.carrier}.`}${method.name}()`
+      lines.push(`    ${nodeId('method', method.id)}["${safe(label)}"]`)
+    }
+    lines.push('  end')
+  }
+  if (interactions.length > 0) {
+    lines.push('  subgraph interactions["Interactions"]')
+    for (const interaction of interactions) {
+      lines.push(`    ${nodeId('interaction', interaction.id)}["${safe(interaction.name)}<br/>${safe(interaction.data ?? '')}"]`)
+    }
+    lines.push('  end')
+  }
+  for (const role of roles) {
+    if (role.carrier?.fileId !== undefined) {
+      lines.push(`  ${nodeId('role', role.id)} -->|carrier| ${nodeId('file', role.carrier.fileId)}`)
+    }
+  }
+  for (const file of files) {
+    for (const dependency of file.dependsOn ?? []) {
+      lines.push(`  ${nodeId('file', file.id)} -.->|depends on| ${nodeId('file', dependency)}`)
+    }
+  }
+  for (const method of methods) {
+    lines.push(`  ${nodeId('file', method.fileId)} -->|declares| ${nodeId('method', method.id)}`)
+    if (method.implements !== undefined) {
+      lines.push(`  ${nodeId('method', method.id)} -->|implements| ${nodeId('interaction', method.implements)}`)
+    }
+  }
+  const style = node => {
+    const file = files.find(candidate => nodeId('file', candidate.id) === node)
+    if (file === undefined) return undefined
+    return { create: 'fill:#d7f5dd,stroke:#1a7f37', delete: 'fill:#ffd7d5,stroke:#cf222e', modify: 'fill:#fff4d6,stroke:#9a6700' }[file.change]
+  }
+  for (const file of files) {
+    const fill = style(nodeId('file', file.id))
+    if (fill !== undefined) lines.push(`  style ${nodeId('file', file.id)} ${fill}`)
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Node id safe for Mermaid, namespaced per collection.
+ * @param {string} kind Node kind.
+ * @param {string} id Graph id.
+ * @returns {string} Mermaid node id.
+ */
+function nodeId(kind, id) {
+  return `${kind}_${String(id).replace(/[^A-Za-z0-9_]/g, '_')}`
 }
 
 /**
@@ -276,18 +463,47 @@ export async function verifyGraph(graph, index) {
   // or mismatch (the code contradicts the graph). "Not started" never passes.
   for (const file of graph.files ?? []) {
     const indexed = index.hasFile(file.path)
+    const change = file.change ?? 'modify'
+    const existedBefore = graph.baseline?.files?.[file.path]
+    if (change === 'delete') {
+      // A delete target is implemented only when the file is gone from both
+      // disk and the index; still-present code contradicts the target.
+      checks.push({
+        node: `file ${file.path} (delete)`,
+        state: indexed ? 'mismatch' : 'ok',
+        detail: indexed ? 'file is still indexed after the graph deletes it' : 'file removed',
+      })
+      if (existedBefore === false) warnings.push(`${file.path} is marked delete but was not indexed when the graph was written`)
+      continue
+    }
+    // A create target must be absent before the work starts and present after.
+    if (change === 'create' && existedBefore === true) {
+      checks.push({
+        node: `file ${file.path} (create)`,
+        state: 'mismatch',
+        detail: 'file already existed when the graph was written; mark it modify',
+      })
+      continue
+    }
     checks.push({
-      node: `file ${file.path}`,
+      node: `file ${file.path} (${change})`,
       state: indexed ? 'ok' : 'not_started',
-      detail: indexed ? 'indexed' : 'not indexed',
+      detail: indexed ? `indexed (${change})` : `not indexed yet (${change})`,
     })
   }
+  const deletedFileIds = new Set((graph.files ?? [])
+    .filter(file => (file.change ?? 'modify') === 'delete')
+    .map(file => file.id))
   for (const role of graph.roles ?? []) {
     const carrier = role.carrier
     if (carrier === undefined) continue
     const file = fileById.get(carrier.fileId)
     if (file === undefined) {
       checks.push({ node: `role ${role.name}`, state: 'mismatch', detail: 'unknown carrier file' })
+      continue
+    }
+    if (deletedFileIds.has(carrier.fileId)) {
+      checks.push({ node: `role ${role.name}`, state: 'mismatch', detail: `carrier file ${file.path} is marked for deletion` })
       continue
     }
     const symbols = symbolsFor(index, file.path)
@@ -307,6 +523,14 @@ export async function verifyGraph(graph, index) {
     const file = fileById.get(method.fileId)
     if (file === undefined) {
       checks.push({ node: `method ${method.name}`, state: 'mismatch', detail: 'unknown file' })
+      continue
+    }
+    if ((file.change ?? 'modify') === 'delete') {
+      checks.push({
+        node: `method ${method.name}`,
+        state: 'mismatch',
+        detail: `file ${file.path} is deleted but still declares this method`,
+      })
       continue
     }
     const symbols = symbolsFor(index, file.path)
@@ -342,6 +566,45 @@ export async function verifyGraph(graph, index) {
       if (!linked) warnings.push(`${file.path} declares a dependency on ${target.path} but has no matching import`)
     }
   }
+  // Interaction wiring: two roles that declare the same interaction must be
+  // connected through call edges between their carrier members, within three
+  // hops, as the reference checks structural interaction links.
+  const carrierSymbols = new Map()
+  for (const role of graph.roles ?? []) {
+    if (role.carrier === undefined) continue
+    const file = fileById.get(role.carrier.fileId)
+    if (file === undefined || (file.change ?? 'modify') === 'delete') continue
+    const symbols = symbolsFor(index, file.path)
+    const carrier = symbols.find(symbol => symbol.name === role.carrier.symbol
+      && (symbol.kind === 'class' || symbol.kind === 'interface'))
+    if (carrier === undefined) continue
+    carrierSymbols.set(role.id, {
+      carrierId: carrier.id,
+      memberIds: [carrier.id, ...symbols.filter(symbol => symbol.parent === carrier.id).map(symbol => symbol.id)],
+    })
+  }
+  for (const interaction of graph.interactions ?? []) {
+    const roles = (graph.roles ?? []).filter(role => (role.interactions ?? []).includes(interaction.id))
+    for (let left = 0; left < roles.length; left++) {
+      for (let right = left + 1; right < roles.length; right++) {
+        const from = carrierSymbols.get(roles[left].id)
+        const to = carrierSymbols.get(roles[right].id)
+        if (from === undefined || to === undefined) continue
+        const linked = index.reachable(from.memberIds, to.memberIds, 3)
+          || index.reachable(to.memberIds, from.memberIds, 3)
+        checks.push({
+          node: `interaction ${interaction.name} (${roles[left].name} <-> ${roles[right].name})`,
+          state: linked ? 'ok' : 'mismatch',
+          detail: linked ? 'call path found' : 'no call path between the two carriers',
+        })
+      }
+    }
+    const implementing = (graph.methods ?? []).filter(method => method.implements === interaction.id)
+    if (typeof interaction.data === 'string' && interaction.data.trim() !== ''
+      && implementing.length > 0 && implementing.every(method => !method.input && !method.output)) {
+      warnings.push(`interaction "${interaction.name}" declares data but its methods declare no input or output`)
+    }
+  }
   const mismatched = checks.some(check => check.state === 'mismatch')
   const notStarted = checks.some(check => check.state === 'not_started')
   const status = mismatched ? 'mismatch' : notStarted ? 'not_started' : 'verified'
@@ -365,7 +628,9 @@ export function formatGraph(graph) {
   lines.push(`Interactions (${(graph.interactions ?? []).length}):`)
   for (const interaction of graph.interactions ?? []) lines.push(`  ${interaction.id} ${interaction.name}: ${interaction.data ?? ''}`)
   lines.push(`Files (${(graph.files ?? []).length}):`)
-  for (const file of graph.files ?? []) lines.push(`  ${file.id} ${file.path} depends on [${(file.dependsOn ?? []).join(', ')}]`)
+  for (const file of graph.files ?? []) {
+    lines.push(`  ${file.id} ${file.path} (${file.change ?? 'modify'}) depends on [${(file.dependsOn ?? []).join(', ')}]`)
+  }
   lines.push(`Methods (${(graph.methods ?? []).length}):`)
   for (const method of graph.methods ?? []) {
     lines.push(`  ${method.id} ${method.fileId}${method.carrier === undefined ? '' : `#${method.carrier}`}.${method.name} implements ${method.implements ?? '-'} (${method.input ?? '?'} -> ${method.output ?? '?'})`)

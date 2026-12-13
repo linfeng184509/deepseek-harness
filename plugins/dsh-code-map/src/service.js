@@ -1128,6 +1128,36 @@ export class WorkspaceCodeMap {
   }
 
   /**
+   * Whether any symbol in `sourceIds` reaches any in `targetIds` by call edges.
+   * @param {readonly string[]} sourceIds Source symbol ids.
+   * @param {readonly string[]} targetIds Target symbol ids.
+   * @param {number} [maxDepth] Maximum hops.
+   * @returns {boolean} True when a path exists.
+   */
+  reachable(sourceIds, targetIds, maxDepth = 3) {
+    const db = this.store()
+    const targets = new Set(targetIds)
+    const queue = [...sourceIds]
+    const visited = new Set(sourceIds)
+    let depth = 0
+    while (queue.length > 0 && depth < maxDepth) {
+      const levelSize = queue.length
+      for (let index = 0; index < levelSize; index++) {
+        const id = queue.shift()
+        for (const edge of outgoingEdgeRows(db, id)) {
+          if (targets.has(edge.targetId)) return true
+          if (visited.has(edge.targetId)) continue
+          visited.add(edge.targetId)
+          queue.push(edge.targetId)
+        }
+      }
+      depth++
+    }
+    // A path of zero hops counts when the sets already intersect.
+    return sourceIds.some(id => targets.has(id))
+  }
+
+  /**
    * Group indexable symbols (functions, methods, classes, interfaces) by file.
    * @param {DatabaseSync} db Open database.
    * @returns {Map<string, {name: string, kind: string, line: number}[]>} Symbols per file, one-based lines.

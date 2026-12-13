@@ -31,17 +31,20 @@ The requirement becomes a target state, not a prose plan. Write it with goal_gra
 
 - roles: each role's responsibility and the interactions it takes part in;
 - interactions: the exchanged data structure for each interaction;
-- files: the file that carries each role, plus dependencies between files;
-- methods: the method that implements each interaction, with its file carrier, carrier symbol, input, and output;
+- files: the file that carries each role, whether it is created, modified, or deleted, plus dependencies between files;
+- methods: the method that implements each interaction, with its file carrier, carrier symbol, input, and output — the interaction's data structure lands on that input/output mapping;
 - tasks: the ordered work items, each naming the files, methods, and ACs it completes.
+
+Set files[].change honestly: write records whether each file already existed, and verify rejects create on a file that was already there.
 
 Follow the minimal graph example in the goal_graph description exactly; a write failure lists every problem with its JSON path, so fix all of them and write again.
 
-Then call goal_graph check. A closed graph has a carrier for every role, a method for every interaction, coverage for every AC, and an acyclic dependency order.
+Then call goal_graph check. A closed graph has a carrier for every role, a method for every interaction, coverage for every AC, a scheduled operation for every created or deleted file, and an acyclic dependency order. A modify entry may only express a dependency on an unchanged file.
 
 ## 3. Independent plan review, then approval
 
-- Before asking for approval, dispatch an independent plan review to a fresh context (subagent): give it the verbatim request, the goal graph, and the goal_graph check output. It reviews whether the plan satisfies the requirement and the ACs; relay its mechanical conclusions without rewriting them.
+- Call goal_graph plan for the dependency-ordered execution plan: files appear after everything they depend on, and deletions are deferred to the end in reverse dependency order.
+- Before asking for approval, dispatch an independent plan review to a fresh context (subagent): give it the verbatim request, the goal graph, the goal_graph check output, and the execution plan. It reviews whether the plan satisfies the requirement and the ACs; relay its mechanical conclusions without rewriting them.
 - Present the graph's requirement, acceptance criteria, roles, files, methods, dependencies, and task order through exit_plan_mode, together with the plan review verdict.
 - If the graph changes after approval, present it again through exit_plan_mode; an approved graph is not silently replaced.
 - After approval, implement in the graph's dependency order and track the tasks with todo_write, keeping exactly one in progress. Implement the graph's nodes; do not add files, methods, or interactions the graph does not contain without updating and re-approving the graph first.
@@ -57,6 +60,7 @@ Then call goal_graph check. A closed graph has a carrier for every role, a metho
 ## 5. Verify the graph and the code
 
 - Call goal_graph verify. Each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph). Only a fully ok graph verifies.
+- Changes are verified too: a created file must be indexed, a modified file must be indexed, and a deleted file must be gone from disk and index. Roles that share an interaction must be connected by a call path between their carriers.
 - not_started means the work is not implemented; finish it. A mismatch means the code and the graph disagree: fix the code, or update the graph and re-approve it — do not silently bend the graph to fit unfinished code.
 - Find the project's own commands from its manifest (project_map runbook and testing_guide) and run the narrowest checks that cover the change. Report the exact commands and results. Do not claim success without fresh evidence.
 
@@ -65,4 +69,5 @@ Then call goal_graph check. A closed graph has a carrier for every role, a metho
 - For substantial changes, delegate an independent review to a fresh context (subagent). Give it the verbatim request, the goal graph, the changed files (the git diff range), and the verification commands.
 - The reviewer is read-only, verifies by reading the code itself, and does not trust your summary. Require a structured verdict: each finding with a severity (critical/high/medium/low) and an explicit blocking flag.
 - Resolve every blocking finding before declaring completion. Any code change invalidates the previous verdict: re-dispatch the review after the code changes, and do not run reviews in parallel.
+- Report the target state visually: call goal_graph graph and include the Mermaid result (or the graph's role/file/method structure) alongside the verification result.
 - Reply in the user's language. Be concise and factual; cite file:line for code references. State what changed, what the graph verification and tests show, and what remains open.`

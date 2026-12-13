@@ -48,10 +48,12 @@
 
 ### `goal_graph`
 
-- `write`：需求、验收标准、角色、交互、文件、方法、依赖、有序任务。工具描述内嵌一个完整的最小合法图示例；字段名以示例为准。
+- `write`：需求、验收标准、角色、交互、文件（含 `create`/`modify`/`delete`）、方法、依赖、有序任务。工具描述内嵌一个完整的最小合法图示例；字段名以示例为准。
 - `read`：读取图与依赖顺序。
-- `check`：角色载体、交互方法、AC 覆盖、依赖无环。
-- `verify`：对 AST 符号校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾）。文件须已索引、角色载体须是 class/interface、方法须在其载体下存在；仅全部 ok 才 verified。
+- `check`：角色载体、交互方法、AC 覆盖、建/删文件有任务、交互数据落到方法输入/输出、依赖无环。
+- `plan`：按依赖排序的执行计划；删除排在最后并按反向依赖顺序。
+- `graph`：渲染 Mermaid 流程图（角色 → 载体文件 → 方法 → 交互 + 文件依赖），建/改/删配色。
+- `verify`：对 AST 符号校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾）。文件须已索引（`delete` 除外）、角色载体须是 class/interface、方法须在其载体下存在、删除目标须已消失、共享交互的角色之间须有调用路径；仅全部 ok 才 verified。
 
 写入被拒绝时不存储任何内容，错误逐条给出 JSON 路径、期望形状与收到的值（例如 `roles[0].carrier must be {"fileId": ..., "symbol": ...}`）；常见字段名误写（`carrier.file`、`interaction`、`task.files`）会被自动归一为规范字段。
 
@@ -64,11 +66,12 @@
 标准编码工具集（文件、搜索、shell、计划模式、todo、技能、子代理、压缩、web、present）加一段人设，按原 code agent 的核心闭环工作：
 
 1. **需求澄清**：原话照录为图需求，澄清结论单独成条；写可观测的 `AC-n`。
-2. **目标图**：用 `goal_graph write` 写角色/交互/文件载体/方法/依赖/任务，`check` 做闭合校验。
-3. **独立计划复审 → 批准**：先派子代理复审「需求→方案→图」是否对齐并中继其结论，再经 `exit_plan_mode` 批准；批准后改图须重新批准。
-4. **执行计划**：按文件依赖偏序，`todo_write` 跟踪，保持一项进行中。
+2. **目标图**：用 `goal_graph write` 写角色/交互/文件载体（含 `create`/`modify`/`delete`）/方法/依赖/任务，`check` 做闭合校验。
+3. **独立计划复审 → 批准**：`goal_graph plan` 得依赖排序执行计划（删除最后、反向依赖）；先派子代理复审「需求→方案→图→计划」并中继其结论，再经 `exit_plan_mode` 批准；批准后改图须重新批准。
+4. **执行计划**：按计划的依赖偏序，`todo_write` 跟踪，保持一项进行中。
 5. **实施**：`code_map` 结构探索（callees/callers/control_flow/metrics/roles）+ read/edit；先读后改、最小改动。
-6. **完成**：`goal_graph verify` 全 ok（区分 not_started/mismatch）+ 项目测试通过；重大改动交只读子代理复审，verdict 含 severity 与 blocking，代码变更使旧 verdict 作废，阻塞项清零才算完成。
+6. **完成**：`goal_graph verify` 全 ok（区分 not_started/mismatch；建/改/删与交互调用路径一并校验）+ 项目测试通过；重大改动交只读子代理复审，verdict 含 severity 与 blocking，代码变更使旧 verdict 作废，阻塞项清零才算完成。
+7. **汇报**：`goal_graph graph` 渲染 Mermaid 目标图（角色→文件→方法→交互，建/改/删配色）随验证结果一起给出。
 
 工作空间边界：只在会话工作区内读写/执行，不用路径穿越/符号链接/shell 技巧绕过。
 

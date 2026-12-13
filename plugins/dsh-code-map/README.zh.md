@@ -52,12 +52,14 @@ description: "从 o143code code-map 子系统移植到 DeepSeek Harness 的 tree
 
 把需求转成可实施的目标图，并用代码校验：
 
-- `write`：需求、验收标准、角色、交互、文件、方法、依赖、有序任务。
+- `write`：需求、验收标准、角色、交互、文件（含建/改/删）、方法、依赖、有序任务。
 - `read`：读取已存图与依赖顺序。
-- `check`：闭合性（角色有载体、交互有方法、AC 全覆盖、依赖无环）。
-- `verify`：索引 + AST 校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾，如方法在不同载体下）。文件须已索引、角色载体须是 class/interface、方法须在其载体下存在。仅全部 ok 才 verified；verified 图 + 通过测试才是完成证据。
+- `check`：闭合性（角色有载体、交互有方法、AC 全覆盖、建/删文件有任务、依赖无环）。
+- `plan`：按依赖排序的执行计划；删除排在最后并按反向依赖顺序。
+- `graph`：渲染 Mermaid 流程图（角色 → 载体文件 → 方法 → 交互 + 文件依赖），建/改/删有配色。
+- `verify`：索引 + AST 校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾，如方法在不同载体下）。文件须已索引（`delete` 除外）、角色载体须是 class/interface、方法须在其载体下存在、删除目标须已从磁盘与索引消失、共享交互的角色之间须有调用路径。`write` 记录每个文件写入时是否已存在，故 `create` 标在已有文件上会判 mismatch。仅全部 ok 才 verified；verified 图 + 通过测试才是完成证据。
 
-**Code agent** 预设在此之上实现原 code agent 的闭环：需求澄清 → 写目标图并 check → 计划模式呈现 → 按依赖顺序实现图节点 → goal_graph verify → 项目测试 → 独立复审。完成证据 = 目标图 verified + 测试通过。
+**Code agent** 预设在此之上实现原 code agent 的闭环：需求澄清 → 写目标图并 check → 独立计划复审 → 计划模式呈现 → `goal_graph plan` → 按依赖顺序实现图节点 → `goal_graph verify` → 项目测试 → 独立复审 → `goal_graph graph` 可视化汇报。完成证据 = 目标图 verified + 测试通过。
 
 ### AST 树
 

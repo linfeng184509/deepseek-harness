@@ -12,8 +12,11 @@ import { workspaceRelative } from './service.js'
 import {
   GoalGraphStore,
   checkGraph,
+  executionPlan,
   formatCheck,
+  formatExecutionPlan,
   formatGraph,
+  formatGraphMermaid,
   formatVerify,
   topologicalOrder,
   validateGraph,
@@ -25,12 +28,14 @@ export const GOAL_GRAPH_DESCRIPTION = `Maintain the session's goal graph: the re
 Operations:
 - write: replace the graph with a complete target graph.
 - read: show the stored graph and its task order.
-- check: validate closure: every role has a carrier, every interaction has a method, every AC is covered, and dependencies are acyclic.
-- verify: check the graph against the indexed code. Each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method exists under a different carrier). Files must be indexed, role carriers must be class/interface declarations, and methods must exist under their carrier. Only a fully ok graph verifies; a verified graph plus passing tests is the completion evidence.
+- check: validate closure: every role has a carrier, every interaction has a method, every AC is covered, every file change is scheduled by a task, and dependencies are acyclic.
+- plan: dependency-ordered execution plan. Files appear after everything they depend on; deletions are deferred to the end in reverse dependency order.
+- graph: render the graph as a Mermaid flowchart: roles -> carrier files -> methods -> interactions, plus file dependencies. Change type is shown and styled (create green, modify amber, delete red).
+- verify: check the graph against the indexed code. Each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method exists under a different carrier). Files must be indexed unless marked for deletion, role carriers must be class/interface declarations, methods must exist under their carrier, deletion targets must be gone, and roles sharing an interaction must be connected by a call path. Only a fully ok graph verifies; a verified graph plus passing tests is the completion evidence.
 
-A role maps responsibility and interactions; a file carries roles; a method implements an interaction and states its input/output; a task names the files, methods, and ACs it completes in dependency order. Write the graph before editing production code, then implement it.
+A role maps responsibility and interactions; a file carries roles and declares whether it is created, modified, or deleted; a method implements an interaction and states its input/output, which is where the interaction's data structure lands; a task names the files, methods, and ACs it completes in dependency order. Write the graph before editing production code, then implement it.
 
-Minimal valid graph for write (exact field names; every role needs a carrier, every interaction needs a method, every AC needs a task):
+Minimal valid graph for write (exact field names; every role needs a carrier, every interaction needs a method, every AC needs a task, and every file needs a task):
 
 {
   "version": 1,
@@ -38,12 +43,12 @@ Minimal valid graph for write (exact field names; every role needs a carrier, ev
   "acs": [{ "id": "AC-1", "text": "observable acceptance criterion" }],
   "roles": [{ "id": "R1", "name": "Greeter", "responsibility": "what it owns", "carrier": { "fileId": "F1", "symbol": "Greeter" }, "interactions": ["I1"] }],
   "interactions": [{ "id": "I1", "name": "hello", "data": "name string -> greeting string" }],
-  "files": [{ "id": "F1", "path": "src/greeter.ts", "dependsOn": [] }],
+  "files": [{ "id": "F1", "path": "src/greeter.ts", "change": "create", "dependsOn": [] }],
   "methods": [{ "id": "M1", "fileId": "F1", "carrier": "Greeter", "name": "hello", "implements": "I1", "input": "name: string", "output": "string" }],
   "tasks": [{ "id": "T1", "order": 1, "fileIds": ["F1"], "methodIds": ["M1"], "acs": ["AC-1"] }]
 }
 
-Role carriers reference files[].id through carrier.fileId and the class or interface name through carrier.symbol. Methods reference files[].id through fileId and interactions[].id through implements. Tasks reference files[].id, methods[].id, and acs[].id. On write failure the error lists every problem with its JSON path; fix all of them and write again.`
+files[].change is one of create, modify, delete and defaults to modify. Role carriers reference files[].id through carrier.fileId and the class or interface name through carrier.symbol. Methods reference files[].id through fileId and interactions[].id through implements. Tasks reference files[].id, methods[].id, and acs[].id. On write failure the error lists every problem with its JSON path; fix all of them and write again.`
 
 export const GOAL_GRAPH_PARAMETERS = {
   type: 'object',
@@ -51,8 +56,8 @@ export const GOAL_GRAPH_PARAMETERS = {
   properties: {
     operation: {
       type: 'string',
-      enum: ['write', 'read', 'check', 'verify'],
-      description: 'write, read, check, or verify.',
+      enum: ['write', 'read', 'check', 'plan', 'graph', 'verify'],
+      description: 'write, read, check, plan, graph, or verify.',
     },
     graph: {
       type: 'object',
@@ -97,6 +102,21 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
             ...validation.errors.map(error => `- ${error}`),
           ].join('\n')
         }
+        // Capture whether each file already existed, so verify can tell a real
+        // creation or deletion from a mislabelled modify.
+        const workspaceRoot = exec.agent === undefined
+          ? undefined
+          : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
+        if (workspaceRoot !== undefined) {
+          const index = indexFor(workspaceRoot)
+          const paths = (validation.graph.files ?? []).map(file => workspaceRelative(workspaceRoot, file.path))
+          await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs, focusFiles: paths })
+          const baseline = {}
+          for (const file of validation.graph.files ?? []) {
+            baseline[file.path] = index.hasFile(workspaceRelative(workspaceRoot, file.path))
+          }
+          validation.graph.baseline = { files: baseline }
+        }
         await store.write(sessionId, validation.graph)
         const check = checkGraph(validation.graph)
         const order = topologicalOrder(validation.graph)
@@ -116,6 +136,12 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
       }
       if (operation === 'read') return formatGraph(validation.graph)
       if (operation === 'check') return formatCheck(checkGraph(validation.graph))
+      if (operation === 'plan') {
+        const plan = executionPlan(validation.graph)
+        if (plan === undefined) return 'Cannot build a plan: file dependencies contain a cycle.'
+        return formatExecutionPlan(plan)
+      }
+      if (operation === 'graph') return '```mermaid\n' + formatGraphMermaid(validation.graph) + '\n```'
       if (operation !== 'verify') throw new Error(`Unknown goal_graph operation: ${String(operation)}`)
       const workspaceRoot = exec.agent === undefined
         ? undefined
