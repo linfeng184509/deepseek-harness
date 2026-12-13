@@ -57,17 +57,20 @@
 
 ## AST 树与一致性
 
-每个已索引文件保存 gzip 压缩的序列化语法树。审计会从树重推符号并与符号表比对，发现漂移（`tree_symbol_mismatch`）后从树修复符号与调用事实。编辑文件时复用上一棵内存树，通过 `tree.edit` 做增量解析。`persistTrees: false` 只关闭持久化。领域/分层派生索引写入 `stateDir/derived/<workspace>/`。
+每个已索引文件保存 gzip 压缩的序列化语法树。审计会从树重推符号并与符号表比对，发现漂移（`tree_symbol_mismatch`）后从树修复符号与调用事实。内容 hash 相同的文件跳过重解析，不同的整棵重解析（不做 tree edit 增量，原因见 ARCHITECTURE §5.11）。`persistTrees: false` 只关闭持久化。领域/分层派生索引写入 `stateDir/derived/<workspace>/`。
 
 ## Code agent 预设
 
 标准编码工具集（文件、搜索、shell、计划模式、todo、技能、子代理、压缩、web、present）加一段人设，按原 code agent 的核心闭环工作：
 
-1. **需求澄清**：复述需求，写可观测的 `AC-n`。
+1. **需求澄清**：原话照录为图需求，澄清结论单独成条；写可观测的 `AC-n`。
 2. **目标图**：用 `goal_graph write` 写角色/交互/文件载体/方法/依赖/任务，`check` 做闭合校验。
-3. **执行计划**：按文件依赖偏序，`exit_plan_mode` 批准后用 `todo_write` 跟踪。
-4. **实施**：`code_map` 结构探索（callees/callers/control_flow/metrics/roles）+ read/edit。
-5. **完成**：`goal_graph verify` 通过 + 项目测试通过；重大改动交独立子代理复审。
+3. **独立计划复审 → 批准**：先派子代理复审「需求→方案→图」是否对齐并中继其结论，再经 `exit_plan_mode` 批准；批准后改图须重新批准。
+4. **执行计划**：按文件依赖偏序，`todo_write` 跟踪，保持一项进行中。
+5. **实施**：`code_map` 结构探索（callees/callers/control_flow/metrics/roles）+ read/edit；先读后改、最小改动。
+6. **完成**：`goal_graph verify` 全 ok（区分 not_started/mismatch）+ 项目测试通过；重大改动交只读子代理复审，verdict 含 severity 与 blocking，代码变更使旧 verdict 作废，阻塞项清零才算完成。
+
+工作空间边界：只在会话工作区内读写/执行，不用路径穿越/符号链接/shell 技巧绕过。
 
 ## 配置
 

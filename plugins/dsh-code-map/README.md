@@ -61,7 +61,7 @@ The **Code agent** preset implements the reference agent's loop on top of it: cl
 
 ### AST trees and incremental parsing
 
-Each indexed file stores a gzip-compressed serialized tree. The tree is the authority for the consistency audit: symbols are re-derived from it and compared with the symbol table, so drift can be detected and repaired from the tree. Editing a file reuses the previous in-memory tree through a computed `tree.edit` plus incremental parse; `persistTrees: false` disables storage only.
+Each indexed file stores a gzip-compressed serialized tree. The tree is the authority for the consistency audit: symbols are re-derived from it and compared with the symbol table, so drift can be detected and repaired from the tree. Files whose content hash is unchanged skip reparsing; changed files are reparsed in full (`persistTrees: false` disables storage only).
 
 Derived domain and layer indexes are written beside the workspace database (`derived/<workspace>/domain-index.json.gz` and `layers.json`).
 

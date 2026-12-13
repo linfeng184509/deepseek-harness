@@ -59,9 +59,9 @@ description: "从 o143code code-map 子系统移植到 DeepSeek Harness 的 tree
 
 **Code agent** 预设在此之上实现原 code agent 的闭环：需求澄清 → 写目标图并 check → 计划模式呈现 → 按依赖顺序实现图节点 → goal_graph verify → 项目测试 → 独立复审。完成证据 = 目标图 verified + 测试通过。
 
-### AST 树与增量解析
+### AST 树
 
-每个已索引文件保存 gzip 压缩的序列化语法树。树是一致性审计的真值源：从树重新推导符号并与符号表比对，发现漂移后可从树修复。文件编辑时复用上一棵内存树，通过计算 `tree.edit` 做增量解析；`persistTrees: false` 只关闭持久化。
+每个已索引文件保存 gzip 压缩的序列化语法树。树是一致性审计的真值源：从树重新推导符号并与符号表比对，发现漂移后可从树修复。内容 hash 相同的文件跳过重解析，不同的整棵重解析（不做 tree edit 增量，原因见 ARCHITECTURE §5.11）；`persistTrees: false` 只关闭持久化。
 
 领域/分层派生索引写在数据库旁（`derived/<workspace>/domain-index.json.gz` 与 `layers.json`）。
 
