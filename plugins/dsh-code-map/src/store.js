@@ -7,12 +7,13 @@
  * source files rather than a source of truth.
  */
 
+import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 /** Bump when the physical layout or extraction semantics invalidate stored rows. */
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -105,8 +106,8 @@ CREATE INDEX IF NOT EXISTS heritage_file_idx ON heritage(file);
 CREATE TABLE IF NOT EXISTS calls (
   id TEXT PRIMARY KEY,
   file TEXT NOT NULL,
-  source_id TEXT NOT NULL,
-  target_id TEXT NOT NULL,
+  source_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
+  target_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
   kind TEXT NOT NULL,
   line INTEGER NOT NULL DEFAULT 0,
   condition TEXT
@@ -134,6 +135,22 @@ export function openStore(dbPath) {
     writeMeta(db, 'schema_version', String(SCHEMA_VERSION))
   }
   return db
+}
+
+/**
+ * Drop every indexed table, keeping the meta table.
+ *
+ * Used when the parser fingerprint or schema version changes, so the next run
+ * rebuilds from source instead of mixing generations.
+ * @param {DatabaseSync} db Open database.
+ * @returns {void}
+ */
+export function resetIndexedTables(db) {
+  for (const table of ['calls', 'nouns', 'trees', 'heritage', 'imports', 'raw_calls', 'symbols', 'files']) {
+    db.exec(`DROP TABLE IF EXISTS ${table}`)
+  }
+  // Recreate the schema so the next run rebuilds into live tables.
+  db.exec(SCHEMA)
 }
 
 /**
@@ -349,6 +366,25 @@ function writeOne(db, meta, facts) {
 }
 
 /**
+ * Delete every row belonging to one file without opening a transaction.
+ *
+ * Callers that already hold a transaction must use this so the deletes join
+ * the caller's transaction instead of starting a nested one.
+ * @param {DatabaseSync} db Open database.
+ * @param {string} file Workspace-relative path.
+ * @returns {void}
+ */
+export function removeFileRows(db, file) {
+  db.prepare('DELETE FROM files WHERE path = ?').run(file)
+  db.prepare('DELETE FROM symbols WHERE file = ?').run(file)
+  db.prepare('DELETE FROM raw_calls WHERE file = ?').run(file)
+  db.prepare('DELETE FROM imports WHERE file = ?').run(file)
+  db.prepare('DELETE FROM heritage WHERE file = ?').run(file)
+  db.prepare('DELETE FROM trees WHERE file = ?').run(file)
+  db.prepare('DELETE FROM nouns WHERE file = ?').run(file)
+}
+
+/**
  * Remove every row belonging to a deleted file.
  * @param {DatabaseSync} db Open database.
  * @param {string} file Workspace-relative path.
@@ -357,13 +393,7 @@ function writeOne(db, meta, facts) {
 export function removeFile(db, file) {
   db.exec('BEGIN IMMEDIATE')
   try {
-    db.prepare('DELETE FROM files WHERE path = ?').run(file)
-    db.prepare('DELETE FROM symbols WHERE file = ?').run(file)
-    db.prepare('DELETE FROM raw_calls WHERE file = ?').run(file)
-    db.prepare('DELETE FROM imports WHERE file = ?').run(file)
-    db.prepare('DELETE FROM heritage WHERE file = ?').run(file)
-    db.prepare('DELETE FROM trees WHERE file = ?').run(file)
-    db.prepare('DELETE FROM nouns WHERE file = ?').run(file)
+    removeFileRows(db, file)
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
@@ -466,12 +496,8 @@ export function replaceCallsForFiles(db, files, resolved) {
  * @returns {void}
  */
 function insertResolved(db, resolved) {
-  const insertEdge = db.prepare(
-    'INSERT OR REPLACE INTO calls (id, file, source_id, target_id, kind, line, condition) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  )
-  for (const edge of resolved.edges) {
-    insertEdge.run(edge.id, edge.file, edge.sourceId, edge.targetId, edge.kind, edge.line ?? 0, edge.condition ?? null)
-  }
+  // External symbols must exist before edges reference them: `calls.target_id`
+  // has a foreign key to `symbols(id)`.
   const insertExternal = db.prepare(
     'INSERT OR REPLACE INTO symbols (id, file, name, kind, start_line, start_col, end_line, end_col, detail, parent_id, package) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, ?)',
   )
@@ -487,6 +513,12 @@ function insertResolved(db, resolved) {
       symbol.detail ?? null,
       symbol.package,
     )
+  }
+  const insertEdge = db.prepare(
+    'INSERT OR REPLACE INTO calls (id, file, source_id, target_id, kind, line, condition) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  )
+  for (const edge of resolved.edges) {
+    insertEdge.run(edge.id, edge.file, edge.sourceId, edge.targetId, edge.kind, edge.line ?? 0, edge.condition ?? null)
   }
 }
 
@@ -655,10 +687,9 @@ export function counts(db) {
  * @returns {string} Absolute database path.
  */
 export function defaultDbPath(stateRoot, workspaceRoot) {
-  const normalized = workspaceRoot.replace(/\\/g, '/').toLowerCase()
-  let hash = 0
-  for (let index = 0; index < normalized.length; index++) {
-    hash = (hash * 31 + normalized.charCodeAt(index)) | 0
-  }
-  return join(stateRoot, `workspace-${(hash >>> 0).toString(16)}.db`)
+  // 128-bit digest of the normalized path; a 32-bit hash would let distinct
+  // workspaces collide and share one index.
+  const normalized = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const hash = createHash('md5').update(normalized).digest('hex')
+  return join(stateRoot, `workspace-${hash}.db`)
 }

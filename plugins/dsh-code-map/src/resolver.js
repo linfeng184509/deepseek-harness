@@ -9,12 +9,107 @@
  */
 
 import { createHash } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
 import { posix } from 'node:path'
 
 /** Placeholder package kept for API compatibility with the original model. */
 export const GLOBAL_PACKAGE = '<global>'
 
 const RESOLVE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java']
+
+/**
+ * Strip `//` and block comments so tsconfig JSON parses leniently.
+ * @param {string} text Raw file text.
+ * @returns {string} Comment-free text.
+ */
+function stripJsonComments(text) {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:"'\\])\/\/.*$/gm, '$1')
+}
+
+/** @type {Map<string, {mtimeMs: number, value: object | undefined}>} */
+const tsconfigCache = new Map()
+
+/**
+ * Load one tsconfig.json into relative `{dir, baseUrl, paths}`, cached by mtime.
+ * @param {string} tsconfigPath Absolute tsconfig path.
+ * @param {string} workspaceRoot Absolute workspace root.
+ * @returns {{dir: string, baseUrl: string, paths: Record<string, string[]>} | undefined} Parsed config.
+ */
+function loadTsconfig(tsconfigPath, workspaceRoot) {
+  const cached = tsconfigCache.get(tsconfigPath)
+  let mtimeMs = 0
+  try {
+    mtimeMs = statSync(tsconfigPath).mtimeMs
+  } catch {
+    return undefined
+  }
+  if (cached !== undefined && cached.mtimeMs === mtimeMs) return cached.value
+  let value
+  try {
+    const parsed = JSON.parse(stripJsonComments(readFileSync(tsconfigPath, 'utf8')))
+    const options = parsed.compilerOptions ?? {}
+    const dir = posix.dirname(tsconfigPath.replaceAll('\\', '/'))
+    const root = workspaceRoot.replaceAll('\\', '/').replace(/\/$/, '')
+    const relBase = path => {
+      const absolute = path.startsWith('/') || /^[A-Za-z]:/.test(path) ? path : `${dir}/${path}`
+      const normalized = posix.normalize(absolute)
+      return normalized.startsWith(`${root}/`) ? normalized.slice(root.length + 1) : normalized
+    }
+    const baseUrl = typeof options.baseUrl === 'string' ? relBase(options.baseUrl) : '.'
+    const paths = {}
+    for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
+      if (!Array.isArray(targets)) continue
+      paths[pattern] = targets.map(target => posix.normalize(posix.join(baseUrl, target.replace(/\*$/, ''))))
+    }
+    value = { dir, baseUrl, paths }
+  } catch {
+    value = undefined
+  }
+  tsconfigCache.set(tsconfigPath, { mtimeMs, value })
+  return value
+}
+
+/**
+ * Find the nearest tsconfig.json from one file's directory up to the root.
+ * @param {string} fromFile Workspace-relative importing file.
+ * @param {string} workspaceRoot Absolute workspace root.
+ * @returns {string | undefined} Absolute tsconfig path.
+ */
+function findTsconfig(fromFile, workspaceRoot) {
+  const root = workspaceRoot.replaceAll('\\', '/').replace(/\/$/, '')
+  let directory = posix.dirname(fromFile)
+  for (;;) {
+    const candidate = directory === '.' ? `${root}/tsconfig.json` : `${root}/${directory}/tsconfig.json`
+    try {
+      statSync(candidate)
+      return candidate
+    } catch {
+      // Continue upward.
+    }
+    if (directory === '.' || directory === '') return undefined
+    const parent = posix.dirname(directory)
+    if (parent === directory) return undefined
+    directory = parent
+  }
+}
+
+/**
+ * Build the alias list for one importing file from its nearest tsconfig.
+ * @param {string} fromFile Workspace-relative importing file.
+ * @param {string} workspaceRoot Absolute workspace root.
+ * @returns {{prefix: string, targets: string[]}[]} Alias patterns.
+ */
+function tsconfigAliases(fromFile, workspaceRoot) {
+  const tsconfigPath = findTsconfig(fromFile, workspaceRoot)
+  if (tsconfigPath === undefined) return []
+  const config = loadTsconfig(tsconfigPath, workspaceRoot)
+  if (config === undefined) return []
+  return Object.entries(config.paths)
+    .filter(([pattern]) => pattern.endsWith('*'))
+    .map(([pattern, targets]) => ({ prefix: pattern.slice(0, -1), targets }))
+}
 
 /**
  * Stable id for an external symbol.
@@ -36,9 +131,22 @@ function isLocalSource(source) {
  * Expand one import source into candidate workspace-relative paths.
  * @param {string} fromFile Importing file.
  * @param {string} source Import specifier.
+ * @param {{prefix: string, targets: string[]}[]} [aliases] tsconfig path aliases.
  * @returns {string[]} Candidate paths, most specific first.
  */
-function importCandidates(fromFile, source) {
+function importCandidates(fromFile, source, aliases = []) {
+  const alias = aliases.find(entry => source.startsWith(entry.prefix))
+  if (alias !== undefined) {
+    const remainder = source.slice(alias.prefix.length)
+    const candidates = new Set()
+    for (const target of alias.targets) {
+      const joined = posix.normalize(posix.join(target, remainder))
+      candidates.add(joined)
+      for (const extension of RESOLVE_EXTENSIONS) candidates.add(`${joined}${extension}`)
+      for (const extension of RESOLVE_EXTENSIONS) candidates.add(`${joined}/index${extension}`)
+    }
+    return [...candidates]
+  }
   let base
   if (isLocalSource(source)) {
     base = posix.normalize(posix.join(posix.dirname(fromFile), source))
@@ -65,11 +173,12 @@ function importCandidates(fromFile, source) {
  * @param {string} fromFile Importing file.
  * @param {string} source Import specifier.
  * @param {Set<string>} indexed Set of indexed workspace-relative paths.
+ * @param {{prefix: string, targets: string[]}[]} [aliases] tsconfig path aliases.
  * @returns {string[]} Indexed target files.
  */
-function resolveImportFiles(fromFile, source, indexed) {
+function resolveImportFiles(fromFile, source, indexed, aliases = []) {
   const out = []
-  for (const candidate of importCandidates(fromFile, source)) {
+  for (const candidate of importCandidates(fromFile, source, aliases)) {
     if (indexed.has(candidate)) out.push(candidate)
   }
   return out
@@ -91,6 +200,17 @@ export function resolveAll(input) {
   const rawCalls = onlyFiles === undefined ? input.rawCalls : input.rawCalls.filter(call => onlyFiles.has(call.file))
   const heritage = onlyFiles === undefined ? input.heritage : input.heritage.filter(item => onlyFiles.has(item.file))
   const indexed = new Set(files)
+  const workspaceRoot = input.workspaceRoot ?? ''
+  /** @type {Map<string, {prefix: string, targets: string[]}[]>} */
+  const aliasCache = new Map()
+  const aliasesFor = file => {
+    let aliases = aliasCache.get(file)
+    if (aliases === undefined) {
+      aliases = workspaceRoot === '' ? [] : tsconfigAliases(file, workspaceRoot)
+      aliasCache.set(file, aliases)
+    }
+    return aliases
+  }
   const byId = new Map(symbols.map(symbol => [symbol.id, symbol]))
   const byFile = new Map()
   const byName = new Map()
@@ -146,7 +266,7 @@ export function resolveAll(input) {
     const carrierIds = typeIdsNamed(carrier, file)
     const importedCarrierIds = new Set()
     for (const source of importsByFile.get(file)?.get(carrier.toLowerCase()) ?? []) {
-      for (const targetFile of resolveImportFiles(file, source, indexed)) {
+      for (const targetFile of resolveImportFiles(file, source, indexed, aliasesFor(file))) {
         for (const id of typeIdsNamed(carrier, targetFile)) importedCarrierIds.add(id)
       }
     }
@@ -161,7 +281,7 @@ export function resolveAll(input) {
     const fromImports = []
     const sources = importsByFile.get(file)?.get(lower) ?? []
     for (const source of sources) {
-      for (const targetFile of resolveImportFiles(file, source, indexed)) {
+      for (const targetFile of resolveImportFiles(file, source, indexed, aliasesFor(file))) {
         for (const symbol of byFile.get(targetFile)?.get(lower) ?? []) fromImports.push(symbol)
       }
     }
@@ -199,29 +319,43 @@ export function resolveAll(input) {
     if (source === undefined) continue
     const resolved = resolveName(call.name, call.file)
     let candidates = narrowByCarrier(resolved.candidates, call.carrier, call.file, source)
+    // A bare call inside a class prefers a same-class member when one exists,
+    // matching the reference's caller-parent narrowing.
+    if (call.carrier === null && source.parent !== undefined && candidates.length > 1) {
+      const sameClass = candidates.filter(symbol => symbol.parent === source.parent)
+      if (sameClass.length > 0) candidates = sameClass
+    }
     if (resolved.ambiguous && candidates.length === 0) {
       ambiguities.push({ file: call.file, name: call.name, line: call.line })
       continue
     }
     candidates = candidates.filter(symbol => symbol.id !== call.source_id)
+    const callKind = call.instantiates === true ? 'instantiates' : 'calls'
     if (candidates.length > 0) {
       for (const candidate of candidates) {
-        addEdge(call.file, call.source_id, candidate.id, 'calls', call.line, call.condition)
+        addEdge(call.file, call.source_id, candidate.id, callKind, call.line, call.condition)
       }
       continue
     }
 
     if (call.carrier === 'this' || call.carrier === 'super') continue
-    const pkg = call.carrier === null
+    const imported = call.carrier === null
       ? undefined
       : importsByFile.get(call.file)?.get(call.carrier.toLowerCase())?.[0]
-    // A bare or local call that resolves to nothing is omitted rather than
-    // attributed to `<global>`: attributing it produces misleading external
-    // entries for ordinary method calls such as `map.get()`.
-    if (pkg === undefined || isLocalSource(pkg)) continue
-    const packageName = pkg
-    if (input.packageResolver !== undefined && !input.packageResolver.declared(packageName)) continue
-    const version = input.packageResolver?.version(packageName)
+    // A local import that resolved to nothing stays internal; a named package
+    // import becomes a package external edge; a bare unresolved call is
+    // attributed to `<global>`, matching the reference's external attribution.
+    let packageName
+    if (imported !== undefined && isLocalSource(imported)) continue
+    if (imported !== undefined) {
+      packageName = imported
+      // Without a recognized manifest there is nothing to check declarations
+      // against, so keep the edge (reference keeps all when no resolver).
+      if (input.packageResolver !== undefined && input.packageResolver.hasManifest && !input.packageResolver.declared(packageName)) continue
+    } else {
+      packageName = GLOBAL_PACKAGE
+    }
+    const version = packageName === GLOBAL_PACKAGE ? undefined : input.packageResolver?.version(packageName)
     const symbolId = externalId(packageName, call.name)
     if (!externalSymbols.has(symbolId)) {
       externalSymbols.set(symbolId, {
@@ -236,7 +370,7 @@ export function resolveAll(input) {
         package: packageName,
       })
     }
-    addEdge(call.file, call.source_id, symbolId, 'calls', call.line, call.condition)
+    addEdge(call.file, call.source_id, symbolId, callKind, call.line, call.condition)
   }
 
   for (const item of heritage) {
@@ -249,8 +383,11 @@ export function resolveAll(input) {
     if (candidates.length > 1) {
       candidates = candidates.filter(symbol => symbol.kind === 'class' || symbol.kind === 'interface')
     }
-    if (candidates.length !== 1) continue
-    addEdge(item.file, item.source_id, candidates[0].id, item.kind, item.line, null)
+    // Emit an edge to every resolved base, as the reference does; a base name
+    // shared by several types links to all of them.
+    for (const candidate of candidates) {
+      addEdge(item.file, item.source_id, candidate.id, item.kind, item.line, null)
+    }
   }
 
   return { edges: [...edges.values()], externalSymbols: [...externalSymbols.values()], ambiguities }

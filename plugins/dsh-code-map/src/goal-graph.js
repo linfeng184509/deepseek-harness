@@ -272,51 +272,61 @@ export async function verifyGraph(graph, index) {
   const checks = []
   const warnings = []
   const fileById = new Map((graph.files ?? []).map(file => [file.id, file]))
-  let notStarted = false
+  // Each check resolves to ok, not_started (target state not implemented yet),
+  // or mismatch (the code contradicts the graph). "Not started" never passes.
   for (const file of graph.files ?? []) {
     const indexed = index.hasFile(file.path)
-    if (!indexed) notStarted = true
-    checks.push({ node: `file ${file.path}`, ok: indexed, detail: indexed ? 'indexed' : 'not indexed' })
+    checks.push({
+      node: `file ${file.path}`,
+      state: indexed ? 'ok' : 'not_started',
+      detail: indexed ? 'indexed' : 'not indexed',
+    })
   }
   for (const role of graph.roles ?? []) {
     const carrier = role.carrier
     if (carrier === undefined) continue
     const file = fileById.get(carrier.fileId)
     if (file === undefined) {
-      checks.push({ node: `role ${role.name}`, ok: false, detail: 'unknown carrier file' })
+      checks.push({ node: `role ${role.name}`, state: 'mismatch', detail: 'unknown carrier file' })
       continue
     }
     const symbols = symbolsFor(index, file.path)
-    const found = symbols.find(symbol => symbol.name === carrier.symbol && (symbol.kind === 'class' || symbol.kind === 'interface'))
+    const named = symbols.filter(symbol => symbol.name === carrier.symbol)
+    const found = named.find(symbol => symbol.kind === 'class' || symbol.kind === 'interface')
     checks.push({
       node: `role ${role.name}`,
-      ok: found !== undefined,
-      detail: found === undefined
-        ? `${carrier.symbol} is not a class/interface in ${file.path}`
-        : `${carrier.symbol} L${found.range.start.line + 1}`,
+      state: found !== undefined ? 'ok' : named.length > 0 ? 'mismatch' : 'not_started',
+      detail: found !== undefined
+        ? `${carrier.symbol} L${found.range.start.line + 1}`
+        : named.length > 0
+          ? `${carrier.symbol} exists in ${file.path} but is not a class/interface`
+          : `${carrier.symbol} is not declared in ${file.path} yet`,
     })
   }
   for (const method of graph.methods ?? []) {
     const file = fileById.get(method.fileId)
     if (file === undefined) {
-      checks.push({ node: `method ${method.name}`, ok: false, detail: 'unknown file' })
+      checks.push({ node: `method ${method.name}`, state: 'mismatch', detail: 'unknown file' })
       continue
     }
     const symbols = symbolsFor(index, file.path)
-    let matches = symbols.filter(symbol => symbol.name === method.name && (symbol.kind === 'function' || symbol.kind === 'method'))
-    if (method.carrier !== undefined && matches.length > 0) {
+    const named = symbols.filter(symbol => symbol.name === method.name && (symbol.kind === 'function' || symbol.kind === 'method'))
+    let matches = named
+    if (method.carrier !== undefined && named.length > 0) {
       const parents = new Map(symbols
         .filter(symbol => symbol.kind === 'class' || symbol.kind === 'interface')
         .map(symbol => [symbol.id, symbol.name]))
-      matches = matches.filter(symbol => parents.get(symbol.parent) === method.carrier)
+      matches = named.filter(symbol => parents.get(symbol.parent) === method.carrier)
     }
     const found = matches[0]
     checks.push({
       node: `method ${method.name}`,
-      ok: found !== undefined,
-      detail: found === undefined
-        ? `no callable "${method.name}" in ${file.path}${method.carrier === undefined ? '' : ` under ${method.carrier}`}`
-        : `${file.path}:${found.range.start.line + 1}`,
+      state: found !== undefined ? 'ok' : named.length > 0 ? 'mismatch' : 'not_started',
+      detail: found !== undefined
+        ? `${file.path}:${found.range.start.line + 1}`
+        : named.length > 0
+          ? `"${method.name}" exists in ${file.path} but not under ${method.carrier}`
+          : `"${method.name}" is not declared in ${file.path} yet`,
     })
   }
   for (const file of graph.files ?? []) {
@@ -332,7 +342,8 @@ export async function verifyGraph(graph, index) {
       if (!linked) warnings.push(`${file.path} declares a dependency on ${target.path} but has no matching import`)
     }
   }
-  const mismatched = checks.some(check => !check.ok)
+  const mismatched = checks.some(check => check.state === 'mismatch')
+  const notStarted = checks.some(check => check.state === 'not_started')
   const status = mismatched ? 'mismatch' : notStarted ? 'not_started' : 'verified'
   return { status, checks, warnings }
 }
@@ -383,8 +394,9 @@ export function formatCheck(result) {
  */
 export function formatVerify(result) {
   const lines = [`Goal graph verify: ${result.status}`]
+  const marks = { ok: 'ok  ', not_started: 'TODO', mismatch: 'FAIL' }
   for (const check of result.checks) {
-    lines.push(`  ${check.ok ? 'ok  ' : 'FAIL'} ${check.node}: ${check.detail}`)
+    lines.push(`  ${marks[check.state] ?? 'FAIL'} ${check.node}: ${check.detail}`)
   }
   for (const warning of result.warnings) lines.push(`  warn ${warning}`)
   return lines.join('\n')

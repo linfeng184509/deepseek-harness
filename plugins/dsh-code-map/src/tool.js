@@ -325,6 +325,9 @@ async function runOperation(index, operation, args, workspaceRoot) {
         offset: typeof args.offset === 'number' ? args.offset : 1,
         limit: typeof args.limit === 'number' ? args.limit : 50,
       })
+      if (result.status === 'usage_error') {
+        return `Usage error: ${result.reason}`
+      }
       if (result.status === 'not_found') return `No symbol found for "${name}"`
       if (result.status === 'ambiguous') {
         return [
@@ -333,7 +336,10 @@ async function runOperation(index, operation, args, workspaceRoot) {
           "Provide 'carrier' and a file to disambiguate.",
         ].join('\n')
       }
-      return formatCallers(result)
+      const output = formatCallers(result)
+      return index.settings.indexTestCalls === false
+        ? `${output}\nNote: static call graph only; calls inside test files are not indexed.`
+        : output
     }
     case 'metrics': {
       const file = workspaceRelative(workspaceRoot, requireFile(args))
@@ -363,7 +369,12 @@ async function runOperation(index, operation, args, workspaceRoot) {
       const file = typeof args.file_path === 'string' && args.file_path !== ''
         ? workspaceRelative(workspaceRoot, args.file_path)
         : undefined
-      const result = index.roles({ file, files, depth: typeof args.depth === 'number' ? args.depth : 1 })
+      const result = index.roles({
+        file,
+        files,
+        domain: typeof args.domain === 'string' && args.domain !== '' ? args.domain : undefined,
+        depth: typeof args.depth === 'number' ? args.depth : 1,
+      })
       if (args.format === 'json') return JSON.stringify(result, null, 2)
       return formatRoles(result)
     }
@@ -477,18 +488,25 @@ async function runOperation(index, operation, args, workspaceRoot) {
  * @returns {string} Text form.
  */
 function formatCallers(result) {
-  const start = result.total === 0 ? 0 : result.offset
-  const end = Math.min(result.offset + result.callers.length - 1, result.total)
   const lines = [
     `Symbol: ${result.symbol.name} (${result.symbol.kind}) in ${result.symbol.file}:${result.symbol.range.start.line + 1}`,
-    `Callers: ${result.total}, showing ${start}-${end}`,
   ]
+  if (result.total === 0) {
+    lines.push('Callers: 0')
+    lines.push('  (none)')
+    return lines.join('\n')
+  }
+  const start = result.offset
+  const end = Math.min(result.offset + result.callers.length - 1, result.total)
+  lines.push(`Callers: ${result.total}, showing ${start}-${end}`)
   if (result.callers.length === 0) lines.push('  (none)')
   for (const item of result.callers) {
     const condition = item.edge.condition === undefined ? '' : ` ${item.edge.condition}`
     lines.push(`  ${item.symbol.name} (${item.symbol.kind}) ${item.symbol.file}:${item.symbol.range.start.line + 1} [${item.edge.kind}]${condition}`)
   }
-  if (end >= result.total) lines.push(`Note: showing callers ${start}-${end} of ${result.total} - end of results.`)
+  // Three-state pagination note, matching the reference's find_callers output.
+  if (result.callers.length === 0) lines.push(`Note: showing callers 0 of ${result.total} - end of results.`)
+  else if (end >= result.total) lines.push(`Note: showing callers ${start}-${end} of ${result.total} - end of results.`)
   else lines.push(`Note: showing callers ${start}-${end} of ${result.total}. Use offset=${end + 1} to continue.`)
   return lines.join('\n')
 }

@@ -15,6 +15,9 @@ const BRANCH_TYPES = new Map([
   ['conditional_expression', 'ternary'],
   ['switch_statement', 'switch'],
   ['switch_expression', 'switch'],
+  ['switch_case', 'case'],
+  ['case_clause', 'case'],
+  ['match_arm', 'case'],
   ['match_expression', 'switch'],
   ['for_statement', 'loop'],
   ['for_in_statement', 'loop'],
@@ -171,7 +174,8 @@ export function declarationFacts(node) {
   let returns = 0
   let throws = 0
   const walk = current => {
-    if (BRANCH_TYPES.has(current.type)) decisions++
+    const decisionKind = BRANCH_TYPES.get(current.type)
+    if (decisionKind === 'if' || decisionKind === 'switch' || decisionKind === 'ternary') decisions++
     if (current.type === 'return_statement' || current.type === 'return_expression') returns++
     if (current.type === 'throw_statement' || current.type === 'raise_statement') throws++
     if (CALL_TYPES.has(current.type)) {
@@ -213,7 +217,7 @@ export function metricsFor(declaration, symbol) {
   let parameterCount = 0
   if (params !== null) {
     parameterCount = namedChildren(params).filter(child =>
-      ['identifier', 'required_parameter', 'optional_parameter', 'rest_parameter', 'parameter', 'typed_parameter', 'default_parameter'].includes(child.type)).length
+      ['required_parameter', 'optional_parameter', 'rest_parameter', 'parameter', 'typed_parameter', 'default_parameter', 'parameter_declaration', 'variadic_parameter_declaration'].includes(child.type)).length
   } else if (declaration.childForFieldName('parameter') !== null) {
     parameterCount = 1
   }
@@ -267,7 +271,7 @@ export function controlFlowFor(declaration, symbol, options = {}) {
   const walkCalls = (node, condition) => {
     if (CALL_TYPES.has(node.type)) {
       const name = callName(node)
-      if (name !== undefined && name !== '') calls.push({ name, line: node.startPosition.row + 1, condition })
+      if (name !== undefined && name !== '') calls.push({ name, line: node.startPosition.row + 1, args: argumentCount(node), condition })
     }
     for (const child of namedChildren(node)) walkCalls(child, condition)
   }

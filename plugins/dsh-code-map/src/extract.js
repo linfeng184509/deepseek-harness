@@ -823,6 +823,8 @@ export function extractFileFacts(root, options) {
           scopeId,
           line: node.startPosition.row + 1,
           condition: condition ?? null,
+          // `new X()` / object creation is an instantiation, not a call.
+          instantiates: node.type === 'new_expression' || node.type === 'object_creation_expression',
         }
         calls.push(call)
       }

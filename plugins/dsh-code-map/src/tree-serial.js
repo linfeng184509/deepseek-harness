@@ -85,7 +85,7 @@ export function decodeTreeBlob(blob) {
 export class SerializedNode {
   /**
    * @param {object} record Encoded node.
-   * @param {string} source Source text for text slicing.
+   * @param {string} source Source text; node ranges are character offsets.
    * @param {SerializedNode | null} parent Parent node.
    */
   constructor(record, source, parent) {
@@ -184,7 +184,10 @@ export class SerializedNode {
     return this.fields[index] ?? null
   }
 
-  /** @returns {string} Node text sliced from the stored source. */
+  /**
+   * @returns {string} Node text sliced from the stored source. tree-sitter
+   * node ranges are character offsets, so a string slice is exact.
+   */
   get text() {
     return this.source.slice(this.startIndex, this.endIndex)
   }

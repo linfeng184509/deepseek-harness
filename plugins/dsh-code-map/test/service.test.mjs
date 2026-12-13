@@ -27,6 +27,30 @@ test('indexes a multi-language workspace', async () => {
   })
 })
 
+test('tsconfig paths aliases resolve cross-file imports', async () => {
+  const workspace = await makeWorkspace({
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        baseUrl: '.',
+        paths: { '@core/*': ['src/core/*'] },
+      },
+    }),
+    'src/app.ts': `import { helper } from '@core/util'\nexport function run() { return helper() }\n`,
+    'src/core/util.ts': `export function helper(): number { return 1 }\n`,
+  })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  try {
+    await index.ensureIndexed()
+    const result = index.callees('run', 'src/app.ts')
+    assert.equal(result.status, 'ok')
+    assert.ok(result.internal.some(item => item.symbol.name === 'helper' && item.symbol.file === 'src/core/util.ts'),
+      JSON.stringify(result.internal))
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
+
 test('external calls respect declared packages and versions', async () => {
   const workspace = await makeWorkspace({
     'package.json': JSON.stringify({ name: 'sample', dependencies: { 'left-pad': '1.3.0' } }),
@@ -149,13 +173,35 @@ test('audit reports and repairs dangling edges and orphan symbols', async () => 
   await withIndex(async index => {
     await index.ensureIndexed()
     const db = index.store()
+    // The calls table enforces foreign keys, so a dangling edge can only arise
+    // from a legacy or corrupted database. Toggle the pragma to simulate it.
+    db.exec('PRAGMA foreign_keys = OFF')
     db.prepare("INSERT INTO calls (id, file, source_id, target_id, kind, line, condition) VALUES ('bad', 'a.ts', 'missing_source', 'missing_target', 'calls', 1, NULL)").run()
+    db.exec('PRAGMA foreign_keys = ON')
     const report = index.auditConsistency({})
     assert.ok(report.violations.some(violation => violation.kind === 'dangling_edge'))
     const repaired = index.auditConsistency({ repair: true })
     assert.ok(repaired.repaired.some(violation => violation.kind === 'dangling_edge'))
     const residual = index.auditConsistency({})
     assert.equal(residual.violations.length, 0)
+  })
+})
+
+test('audit repairs orphan symbols whose file row is gone', async () => {
+  await withIndex(async index => {
+    await index.ensureIndexed()
+    const db = index.store()
+    const symbol = index.getSymbols('a.ts')[0]
+    assert.ok(symbol)
+    db.exec('PRAGMA foreign_keys = OFF')
+    db.prepare('DELETE FROM files WHERE path = ?').run('a.ts')
+    db.exec('PRAGMA foreign_keys = ON')
+    const report = index.auditConsistency({})
+    assert.ok(report.violations.some(violation => violation.kind === 'orphan_symbol'))
+    index.auditConsistency({ repair: true })
+    const residual = index.auditConsistency({})
+    assert.equal(residual.violations.length, 0)
+    assert.equal(index.getSymbols('a.ts').length, 0)
   })
 })
 

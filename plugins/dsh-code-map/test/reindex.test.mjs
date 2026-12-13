@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { WorkspaceCodeMap } from '../src/service.js'
 import { languageForPath } from '../src/languages.js'
-import { computeEdit, parseSource } from '../src/treesitter.js'
+import { parseSource } from '../src/treesitter.js'
 import { extractFileFacts } from '../src/extract.js'
 import { makeWorkspace } from './helpers.mjs'
 
@@ -43,6 +43,7 @@ export function extra(): number {
 }
 `
 
+/** @param {string} source */
 async function freshSymbols(source) {
   const language = languageForPath('a.ts')
   const tree = await parseSource(language, source)
@@ -54,35 +55,21 @@ async function freshSymbols(source) {
   }
 }
 
-test('computeEdit produces an edit accepted by tree-sitter', async () => {
-  const language = languageForPath('a.ts')
-  const oldTree = await parseSource(language, ORIGINAL)
-  try {
-    oldTree.edit(computeEdit(ORIGINAL, EDITED))
-    const newTree = await parseSource(language, EDITED, oldTree)
-    try {
-      const names = extractFileFacts(newTree.rootNode, { filePath: 'a.ts', language }).symbols.map(symbol => symbol.name)
-      assert.ok(names.includes('extra'))
-      assert.ok(names.includes('greet'))
-    } finally {
-      newTree.delete()
-    }
-  } finally {
-    oldTree.delete()
-  }
-})
-
-test('reindexing an edited file uses incremental parse and matches a fresh parse', async () => {
-  const workspace = await makeWorkspace({ 'a.ts': ORIGINAL })
+test('reindexing an edited file matches a fresh parse, including non-ASCII context', async () => {
+  const withComment = `// 中文注释：偏移量必须以 UTF-8 字节计算\n${ORIGINAL}`
+  const edited = `// 中文注释：偏移量必须以 UTF-8 字节计算\n${EDITED}`
+  const workspace = await makeWorkspace({ 'a.ts': withComment })
   const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
   try {
     await index.ensureIndexed()
-    await writeFile(join(workspace.root, 'a.ts'), EDITED, 'utf8')
+    await writeFile(join(workspace.root, 'a.ts'), edited, 'utf8')
     const stats = await index.ensureIndexed()
     assert.equal(stats.parsed, 1)
     const indexed = index.getSymbols('a.ts').map(symbol => `${symbol.name}|${symbol.kind}|${symbol.range.start.line}`)
-    assert.deepEqual(indexed, await freshSymbols(EDITED))
+    assert.deepEqual(indexed.sort(), (await freshSymbols(edited)).sort())
+    assert.ok(indexed.some(entry => entry.startsWith('extra|')))
     assert.equal(index.auditConsistency({ file: 'a.ts' }).violations.length, 0)
+    assert.equal(index.loadTree('a.ts').source, edited)
   } finally {
     index.close()
     await workspace.cleanup()

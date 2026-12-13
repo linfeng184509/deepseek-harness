@@ -120,8 +120,23 @@ export function createPackageResolver(workspaceRoot) {
     declared: pkg => versions.has(normalizePackage(pkg)),
     version: pkg => versions.get(normalizePackage(pkg)),
     normalize: normalizePackage,
+    // False when no recognized manifest exists; the resolver then keeps every
+    // external call instead of dropping all of them (reference parity).
+    hasManifest: MANIFEST_FILES.some(name => exists(join(workspaceRoot, name))),
   }
 }
+
+/** Manifest files whose presence marks a dependency-declaring workspace. */
+const MANIFEST_FILES = [
+  'package.json',
+  'pyproject.toml',
+  'requirements.txt',
+  'go.mod',
+  'Cargo.toml',
+  'pom.xml',
+  'build.gradle',
+  'build.gradle.kts',
+]
 
 /**
  * Whether a package is declared by the workspace.

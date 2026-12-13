@@ -26,7 +26,7 @@ Operations:
 - write: replace the graph with a complete target graph.
 - read: show the stored graph and its task order.
 - check: validate closure: every role has a carrier, every interaction has a method, every AC is covered, and dependencies are acyclic.
-- verify: check the graph against the indexed code. Files must be indexed, role carriers must be class/interface declarations, and methods must exist (with the carrier when given). A verified graph plus passing tests is the completion evidence.
+- verify: check the graph against the indexed code. Each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method exists under a different carrier). Files must be indexed, role carriers must be class/interface declarations, and methods must exist under their carrier. Only a fully ok graph verifies; a verified graph plus passing tests is the completion evidence.
 
 A role maps responsibility and interactions; a file carries roles; a method implements an interaction and states its input/output; a task names the files, methods, and ACs it completes in dependency order. Write the graph before editing production code, then implement it.
 

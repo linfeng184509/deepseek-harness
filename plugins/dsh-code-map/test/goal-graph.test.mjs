@@ -151,11 +151,22 @@ test('verifyGraph checks roles and methods against AST symbols', async () => {
     const graph = sampleGraph()
     const result = await verifyGraph(graph, index)
     assert.equal(result.status, 'verified', formatVerify(result))
-    const broken = sampleGraph()
-    broken.methods[0].name = 'missingMethod'
-    const mismatch = await verifyGraph(broken, index)
+
+    // A method that is not declared anywhere is "not started", not a mismatch.
+    const notStarted = sampleGraph()
+    notStarted.methods[0].name = 'missingMethod'
+    const pending = await verifyGraph(notStarted, index)
+    assert.equal(pending.status, 'not_started')
+    assert.ok(pending.checks.some(check => check.state === 'not_started' && check.node.includes('missingMethod')))
+
+    // A method that exists but under the wrong carrier is a mismatch. `greet`
+    // is a top-level function, so claiming it lives in Greeter contradicts the code.
+    const wrongCarrier = sampleGraph()
+    wrongCarrier.methods[0].name = 'greet'
+    wrongCarrier.methods[0].carrier = 'Greeter'
+    const mismatch = await verifyGraph(wrongCarrier, index)
     assert.equal(mismatch.status, 'mismatch')
-    assert.ok(mismatch.checks.some(check => !check.ok && check.node.includes('missingMethod')))
+    assert.ok(mismatch.checks.some(check => check.state === 'mismatch' && check.node.includes('greet')))
   })
 })
 

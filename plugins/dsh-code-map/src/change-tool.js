@@ -11,13 +11,24 @@ import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { languageForPath } from './languages.js'
+import { SOURCE_EXTENSIONS, languageForPath } from './languages.js'
 import { parseSource } from './treesitter.js'
 import { extractFileFacts } from './extract.js'
 import { diffSymbols } from './node-diff.js'
+import { renderConsistencyReport } from './tool.js'
 
 const run = promisify(execFile)
-const SOURCE_PATTERN = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs|java|kt|kts|c|h|cc|cpp|hpp|rb|php|sh|bash|ps1|powershell)$/
+const SOURCE_PATTERN = new RegExp(`\\.(?:${SOURCE_EXTENSIONS.map(ext => ext.slice(1)).join('|')})$`)
+
+/** Cause priority, matching the reference's assess-edit ordering. */
+const CHANGE_TYPE_PRIORITY = {
+  deleted_ref: 5,
+  symbol_removed: 4,
+  symbol_renamed: 3,
+  symbol_added: 2,
+  import_ref: 1,
+  caller: 0,
+}
 
 export const CHANGE_EFFECT_DESCRIPTION = `Report the code-map impact of the current working-tree changes.
 
@@ -94,41 +105,75 @@ export function createChangeEffectTool({ ctx, indexFor }) {
       const revision = await run('git', ['rev-parse', 'HEAD'], { cwd: workspaceRoot, timeout: 10_000 })
         .then(result => result.stdout.trim())
         .catch(() => '(unknown)')
+      const changedPaths = new Set(changed.map(change => change.path))
+      /** @type {Map<string, {file: string, sources: string[], changeType: string}>} */
       const affected = new Map()
       const diffs = []
+      const addCause = (file, source, changeType) => {
+        if (changedPaths.has(file)) return
+        const entry = affected.get(file) ?? { file, sources: [], changeType: 'caller' }
+        if (!entry.sources.includes(source)) entry.sources.push(source)
+        if ((CHANGE_TYPE_PRIORITY[changeType] ?? 0) > (CHANGE_TYPE_PRIORITY[entry.changeType] ?? 0)) entry.changeType = changeType
+        affected.set(file, entry)
+      }
+      const callersOf = (name, file) => {
+        const result = index.callers(name, file, undefined, { limit: 50 })
+        return result.status === 'ok' ? result.callers : []
+      }
       for (const change of changed) {
         const deleted = change.status === 'D'
+        let baselineSource
         let baselineSymbols
         if (!change.status.includes('A')) {
-          const baseline = await run('git', ['show', `HEAD:${change.path}`], { cwd: workspaceRoot, timeout: 20_000 })
+          baselineSource = await run('git', ['show', `HEAD:${change.path}`], { cwd: workspaceRoot, timeout: 20_000 })
             .then(result => result.stdout)
             .catch(() => undefined)
-          if (baseline !== undefined) baselineSymbols = await symbolsOf(change.path, baseline)
+          if (baselineSource !== undefined) baselineSymbols = await symbolsOf(change.path, baselineSource)
         }
+        let currentSource
         let currentSymbols
         if (!deleted) {
-          const source = await readFile(join(workspaceRoot, change.path), 'utf8').catch(() => undefined)
-          if (source !== undefined) currentSymbols = await symbolsOf(change.path, source)
+          currentSource = await readFile(join(workspaceRoot, change.path), 'utf8').catch(() => undefined)
+          if (currentSource !== undefined) currentSymbols = await symbolsOf(change.path, currentSource)
         }
-        const diff = diffSymbols(baselineSymbols ?? [], currentSymbols ?? [])
+        const diff = diffSymbols(baselineSymbols ?? [], currentSymbols ?? [], {
+          beforeSource: baselineSource,
+          afterSource: currentSource,
+        })
         if (diff.entries.some(entry => entry.kind !== 'unchanged')) {
           diffs.push({ file: change.path, summary: diff.summary, entries: diff.entries.filter(entry => entry.kind !== 'unchanged').slice(0, 12) })
         }
+
+        if (deleted) {
+          // The deleted file itself is an affected entry (reference parity).
+          addCause(change.path, `${change.path} (deleted)`, 'deleted_ref')
+          for (const symbol of baselineSymbols ?? []) {
+            for (const caller of callersOf(symbol.name, change.path)) addCause(caller.symbol.file, symbol.name, 'symbol_removed')
+          }
+        } else {
+          for (const entry of diff.entries) {
+            if (entry.kind === 'removed') {
+              for (const caller of callersOf(entry.name, change.path)) addCause(caller.symbol.file, entry.name, 'symbol_removed')
+            } else if (entry.kind === 'renamed') {
+              for (const caller of callersOf(entry.beforeText ?? entry.name, change.path)) addCause(caller.symbol.file, entry.name, 'symbol_renamed')
+            }
+          }
+          // Files importing a changed file get import_ref.
+          const importers = index.filesImporting(change.path)
+          for (const importer of importers) addCause(importer, change.path, 'import_ref')
+        }
+
+        // Baseline cause: any indexed caller of a changed symbol.
         const names = new Map()
         for (const symbol of [...(baselineSymbols ?? []), ...(currentSymbols ?? [])]) names.set(symbol.name, symbol)
         for (const symbol of names.values()) {
-          const callers = index.callers(symbol.name, change.path, undefined, { limit: 50 })
-          if (callers.status !== 'ok') continue
-          for (const item of callers.callers) {
-            if (item.symbol.file === undefined || changed.some(entry => entry.path === item.symbol.file)) continue
-            const entry = affected.get(item.symbol.file) ?? { file: item.symbol.file, sources: [], changeType: deleted ? 'deleted_ref' : 'caller' }
-            if (!entry.sources.includes(symbol.name)) entry.sources.push(symbol.name)
-            entry.changeType = deleted ? 'deleted_ref' : entry.changeType
-            affected.set(item.symbol.file, entry)
-          }
+          for (const caller of callersOf(symbol.name, change.path)) addCause(caller.symbol.file, symbol.name, 'caller')
         }
       }
-      const ordered = [...affected.values()].sort((left, right) => right.sources.length - left.sources.length)
+      const ordered = [...affected.values()].sort((left, right) => {
+        const priority = (CHANGE_TYPE_PRIORITY[right.changeType] ?? 0) - (CHANGE_TYPE_PRIORITY[left.changeType] ?? 0)
+        return priority !== 0 ? priority : right.sources.length - left.sources.length
+      })
       const output = [
         `Base revision: ${revision}`,
         `Changed files: ${changed.length}`,
@@ -142,13 +187,17 @@ export function createChangeEffectTool({ ctx, indexFor }) {
         }
       }
       if (ordered.length > 0) {
-        output.push('', 'Affected callers:')
+        output.push('', 'Affected files:')
         for (const entry of ordered) {
           output.push(`  ${entry.file} (${entry.sources.length} source(s), ${entry.changeType})`)
           output.push(`    <- ${entry.sources.slice(0, 6).join(', ')}`)
         }
       } else {
         output.push('', 'No indexed caller depends on the changed symbols.')
+      }
+      const consistency = index.auditConsistency({})
+      if (consistency.violations.length > 0 || consistency.errors.length > 0) {
+        output.push('', renderConsistencyReport(consistency))
       }
       return output.join('\n')
     },

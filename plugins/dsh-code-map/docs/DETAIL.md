@@ -51,7 +51,7 @@
 - `write`：需求、验收标准、角色、交互、文件、方法、依赖、有序任务。工具描述内嵌一个完整的最小合法图示例；字段名以示例为准。
 - `read`：读取图与依赖顺序。
 - `check`：角色载体、交互方法、AC 覆盖、依赖无环。
-- `verify`：对 AST 符号校验文件已索引、角色载体是 class/interface、方法在载体下存在。
+- `verify`：对 AST 符号校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾）。文件须已索引、角色载体须是 class/interface、方法须在其载体下存在；仅全部 ok 才 verified。
 
 写入被拒绝时不存储任何内容，错误逐条给出 JSON 路径、期望形状与收到的值（例如 `roles[0].carrier must be {"fileId": ..., "symbol": ...}`）；常见字段名误写（`carrier.file`、`interaction`、`task.files`）会被自动归一为规范字段。
 
@@ -77,7 +77,7 @@
 
 - 索引 13 种语言：TypeScript/TSX/JavaScript、Python、Go、Rust、Java、Kotlin、C、C++、Ruby、PHP、Bash、PowerShell；其它语言跳过并报告。
 - 跨文件解析依赖同文件、carrier、import 作用域与全库唯一名；同名多候选时不连边。动态派发、反射、字符串键访问不解析。
-- 只索引模块级变量/常量；函数内局部变量不入符号表。外部边只对已声明包建立，已解析版本以 `package@version` 标注外部符号。
+- 只索引模块级变量/常量；函数内局部变量不入符号表。命名包导入建包外部边（`package@version`），无法归属的裸调用记为 `<global>`；仅当工作区有可识别清单时才按声明过滤。
 - 支持 `.o143code/domains.json` 覆盖领域/系统目录；`watchFs` 开启时，DSH 的 `fs/observed` 会触发去抖的增量重索引。
 - 测试/fixture 默认只索引符号、跳过调用边（`indexTestCalls: false`）。
 - 控制流为结构化块/边轮廓，不含完整污点/def-use 数据流；领域摘要不调用 LLM。

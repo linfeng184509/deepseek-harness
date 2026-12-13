@@ -55,7 +55,7 @@ description: "从 o143code code-map 子系统移植到 DeepSeek Harness 的 tree
 - `write`：需求、验收标准、角色、交互、文件、方法、依赖、有序任务。
 - `read`：读取已存图与依赖顺序。
 - `check`：闭合性（角色有载体、交互有方法、AC 全覆盖、依赖无环）。
-- `verify`：索引 + AST 校验每个文件已索引、角色载体是 class/interface、方法在其载体下存在。
+- `verify`：索引 + AST 校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾，如方法在不同载体下）。文件须已索引、角色载体须是 class/interface、方法须在其载体下存在。仅全部 ok 才 verified；verified 图 + 通过测试才是完成证据。
 
 **Code agent** 预设在此之上实现原 code agent 的闭环：需求澄清 → 写目标图并 check → 计划模式呈现 → 按依赖顺序实现图节点 → goal_graph verify → 项目测试 → 独立复审。完成证据 = 目标图 verified + 测试通过。
 
@@ -121,7 +121,7 @@ TypeScript、TSX、JavaScript/JSX、Python、Go、Rust、Java、Kotlin、C、C++
 - `flow`、`flow_domain`、`generate_tests` 直接解析源码；其余操作走索引。
 - 跨文件解析顺序为：同文件 → carrier → import 作用域 → 全库唯一；同名多候选时不连边。
 - 只索引模块级变量/常量；函数内局部变量不进入符号表。
-- 只有当调用接收者来自**已声明**的包导入时才记录外部边；未声明包不连边，已解析版本以 `package@version` 标注外部符号。
+- 命名包导入建包外部边（版本以 `package@version` 标注）；无法归属的裸调用记为 `<global>`。仅当工作区有可识别清单（package.json/pyproject/go.mod/Cargo.toml/pom/gradle）时才按声明过滤；无清单时保留全部外部边。
 - 测试/fixture 的调用边默认跳过（`indexTestCalls: false`），但保留其符号。
 - 控制流是结构化块/边轮廓，不包含原实现的完整污点/def-use 数据流。
 - 领域/分层分类是确定性的路径启发式；原 `get_domain_summary` 会调用 LLM，本移植不调用。

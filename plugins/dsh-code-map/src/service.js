@@ -14,7 +14,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { languageForPath } from './languages.js'
 import { IgnoreStack } from './ignore.js'
-import { computeEdit, parseSource } from './treesitter.js'
+import { parseSource, parserSetFingerprint } from './treesitter.js'
 import { extractFileFacts } from './extract.js'
 import { resolveAll } from './resolver.js'
 import { flowFiles, flowPath } from './flow.js'
@@ -42,18 +42,20 @@ import {
   outgoingEdges,
   readMeta,
   removeFile,
+  removeFileRows,
   replaceCalls,
   replaceCallsForFiles,
-  replaceFile,
+  resetIndexedTables,
   symbolCountsByFile,
-  symbolsByName,  symbolsByNamePart,
+  symbolsByName,
+  symbolsByNamePart,
   symbolsInFile,
   toSymbol,
   writeFiles,
   writeMeta,
 } from './store.js'
 
-/** Directories never indexed. */
+/** Directories never indexed. Mirrors the reference FileIgnore set. */
 const IGNORED_DIRECTORIES = new Set([
   '.git',
   '.hg',
@@ -76,6 +78,17 @@ const IGNORED_DIRECTORIES = new Set([
   '.o143code',
   '.idea',
   '.vscode',
+  'vendor',
+  'bin',
+  'obj',
+  'logs',
+  'tmp',
+  'temp',
+  '.output',
+  '.pytest_cache',
+  '.gradle',
+  '.history',
+  'bower_components',
 ])
 
 /** Settings shared by every workspace index; supplied by the plugin config. */
@@ -168,30 +181,6 @@ export class WorkspaceCodeMap {
     this.db = undefined
     /** @type {Promise<object> | undefined} */
     this.pending = undefined
-    /** @type {Map<string, {text: string, tree: import('../vendor/web-tree-sitter.js').Tree}>} */
-    this.treeCache = new Map()
-    this.maxCachedTrees = 128
-  }
-
-  /**
-   * Remember one parsed tree for incremental parsing, evicting the oldest.
-   * @param {string} file Workspace-relative path.
-   * @param {string} text Source text.
-   * @param {import('../vendor/web-tree-sitter.js').Tree} tree Parsed tree.
-   * @returns {void}
-   */
-  rememberTree(file, text, tree) {
-    const previous = this.treeCache.get(file)
-    if (previous !== undefined && previous.tree !== tree) previous.tree.delete()
-    this.treeCache.delete(file)
-    this.treeCache.set(file, { text, tree })
-    while (this.treeCache.size > this.maxCachedTrees) {
-      const oldest = this.treeCache.keys().next().value
-      if (oldest === undefined) break
-      const entry = this.treeCache.get(oldest)
-      entry?.tree.delete()
-      this.treeCache.delete(oldest)
-    }
   }
 
   /** Open the database lazily. */
@@ -211,8 +200,6 @@ export class WorkspaceCodeMap {
       this.reindexTimer = undefined
     }
     this.closed = true
-    for (const entry of this.treeCache.values()) entry.tree.delete()
-    this.treeCache.clear()
     if (this.db !== undefined) {
       this.db.close()
       this.db = undefined
@@ -295,6 +282,18 @@ export class WorkspaceCodeMap {
     const started = Date.now()
     const budgetMs = options.budgetMs ?? this.settings.indexBudgetMs
     const db = this.store()
+    // A grammar or tree-format change invalidates stored generations: drop the
+    // indexed tables so the next run rebuilds from source.
+    const fingerprint = parserSetFingerprint()
+    if (readMeta(db, 'parser_set') !== fingerprint) {
+      resetIndexedTables(db)
+      writeMeta(db, 'parser_set', fingerprint)
+    }
+    // A crash between committing symbols and resolving edges would otherwise
+    // leave the calls table stale forever (every file then looks unchanged).
+    // Mark resolution pending for the whole run and clear it only on success.
+    const needsFullResolve = Number(readMeta(db, 'pending_resolution') ?? '0') > 0
+    writeMeta(db, 'pending_resolution', '1')
     const files = await this.discoverFiles()
     const focus = (options.focusFiles ?? []).filter(file => files.includes(file))
     const focusSet = new Set(focus)
@@ -302,6 +301,9 @@ export class WorkspaceCodeMap {
     const stored = listFileRows(db)
     const present = new Set(files)
     const errors = []
+    if (this.discoveryTruncated) {
+      errors.push(`discovery stopped at maxFiles=${this.settings.maxFiles}; raise maxFiles or excludes to index more`)
+    }
     let parsed = 0
     let unchanged = 0
     let removed = 0
@@ -358,15 +360,8 @@ export class WorkspaceCodeMap {
         continue
       }
       const meta = { file, hash, language: language.id, mtimeMs, size: info.size }
-      const cachedTree = this.treeCache.get(file)
       try {
-        let tree
-        if (cachedTree !== undefined) {
-          cachedTree.tree.edit(computeEdit(cachedTree.text, source))
-          tree = await parseSource(language, source, cachedTree.tree)
-        } else {
-          tree = await parseSource(language, source)
-        }
+        const tree = await parseSource(language, source)
         const facts = extractFileFacts(tree.rootNode, {
           filePath: file,
           language,
@@ -378,18 +373,15 @@ export class WorkspaceCodeMap {
         } else {
           meta.treeBlob = null
         }
-        this.rememberTree(file, source, tree)
+        tree.delete()
         batch.push({ meta, facts })
         parsed++
         parsedFiles.push(file)
         if (batch.length >= 50) flush()
       } catch (error) {
-        if (cachedTree !== undefined) {
-          cachedTree.tree.delete()
-          this.treeCache.delete(file)
-        }
+        // Keep the previously indexed rows for this file; a parse failure must
+        // not wipe them (the reference returns an error status without writing).
         flush()
-        replaceFile(db, meta, { symbols: [], calls: [], imports: [], heritage: [], errors: [String(error)] })
         errors.push(`${file}: ${String(error)}`)
       }
     }
@@ -406,10 +398,13 @@ export class WorkspaceCodeMap {
       errors.push('workspace scan found no source files; existing index kept')
     }
 
-    if (parsed > 0 || removed > 0 || options.force) {
-      const incremental = parsedFiles.length > 0 && removed === 0 && truncated && !options.force
+    if (parsed > 0 || removed > 0 || options.force || needsFullResolve) {
+      // A pending resolution from a crashed run forces a full re-resolve even
+      // when this run parsed nothing new.
+      const incremental = parsedFiles.length > 0 && removed === 0 && truncated && !options.force && !needsFullResolve
       this.resolveGraph(incremental ? parsedFiles : undefined)
     }
+    writeMeta(db, 'pending_resolution', '0')
     writeMeta(db, 'last_indexed_at', String(Date.now()))
     const summary = counts(db)
     return {
@@ -456,7 +451,9 @@ export class WorkspaceCodeMap {
       heritage: inputs.heritage,
       files: inputs.files,
       onlyFiles: files,
-      packageResolver: this.packageResolver ??= createPackageResolver(this.workspaceRoot),
+      workspaceRoot: this.workspaceRoot,
+      // Rebuilt per resolve so a package.json edit takes effect without a restart.
+      packageResolver: createPackageResolver(this.workspaceRoot),
     })
     if (files === undefined) replaceCalls(db, resolved)
     else replaceCallsForFiles(db, files, resolved)
@@ -471,11 +468,15 @@ export class WorkspaceCodeMap {
    */
   async discoverFiles() {
     const out = []
+    this.discoveryTruncated = false
     const maxDepth = this.settings.maxDirectoryDepth
     const excludes = this.settings.excludes.map(entry => entry.replace(/\\/g, '/').replace(/\/$/, ''))
     const ignore = new IgnoreStack()
     const walk = async (directory, depth) => {
-      if (depth > maxDepth || out.length >= this.settings.maxFiles) return
+      if (depth > maxDepth || out.length >= this.settings.maxFiles) {
+        if (out.length >= this.settings.maxFiles) this.discoveryTruncated = true
+        return
+      }
       const relativeDirectory = relative(this.workspaceRoot, directory).replaceAll(sep, '/')
       if (this.settings.useGitignore) await ignore.push(directory, relativeDirectory)
       let entries
@@ -487,7 +488,10 @@ export class WorkspaceCodeMap {
       }
       entries.sort((left, right) => left.name.localeCompare(right.name))
       for (const entry of entries) {
-        if (out.length >= this.settings.maxFiles) break
+        if (out.length >= this.settings.maxFiles) {
+          this.discoveryTruncated = true
+          break
+        }
         if (entry.name.startsWith('.')) continue
         const absolute = join(directory, entry.name)
         const rel = relative(this.workspaceRoot, absolute).replaceAll(sep, '/')
@@ -640,16 +644,26 @@ export class WorkspaceCodeMap {
    * @returns {object} Callers result.
    */
   callers(name, file, carrier, options = {}) {
+    if (carrier !== undefined && carrier !== 'top' && file === undefined) {
+      return { status: 'usage_error', name, reason: 'carrier requires file: pass file and carrier together' }
+    }
     const db = this.store()
     const matches = this.findSymbols(name, { file, carrier })
     if (matches.length === 0) return { status: 'not_found', candidates: [] }
     if (matches.length > 1) return { status: 'ambiguous', candidates: this.candidates(matches) }
     const symbol = matches[0]
     const incoming = incomingEdges(db, symbol.id, { kinds: options.kinds })
-    const total = incoming.length
+    // Multiple call sites of one caller collapse to a single entry, matching
+    // the reference's source-id dedupe; the first edge keeps its condition.
+    const unique = new Map()
+    for (const item of incoming) {
+      if (!unique.has(item.symbol.id)) unique.set(item.symbol.id, item)
+    }
+    const callers = [...unique.values()]
+    const total = callers.length
     const offset = Math.max(1, options.offset ?? 1)
     const limit = Math.max(1, options.limit ?? 50)
-    const page = incoming.slice(offset - 1, offset - 1 + limit)
+    const page = callers.slice(offset - 1, offset - 1 + limit)
     return {
       status: 'ok',
       symbol,
@@ -703,42 +717,61 @@ export class WorkspaceCodeMap {
 
   /**
    * Extract roles, responsibilities, interactions, and entry points.
-   * @param {{file?: string, depth?: number}} [options] Scope.
+   *
+   * Scope requires one of `files`, `file` (file or directory prefix), or
+   * `domain`; interactions expand `depth` levels along internal call edges.
+   * @param {{file?: string, files?: string[], domain?: string, depth?: number}} [options] Scope.
    * @returns {object} Roles result.
    */
   roles(options = {}) {
     const db = this.store()
-    const files = options.files !== undefined
-      ? options.files
-      : options.file === undefined
-        ? this.listFiles().slice(0, 200)
-        : [options.file]
+    const files = this.rolesScopeFiles(options)
     const roles = []
     const interactions = []
     const entryPoints = []
     const skipped = []
+    const roleSymbolIds = []
+    const seenEdges = new Set()
+    const collectInteraction = (sourceSymbol, item) => {
+      const key = `${item.edge.sourceId}>${item.edge.targetId}>${item.edge.kind}`
+      if (seenEdges.has(key)) return
+      seenEdges.add(key)
+      interactions.push({
+        from: sourceSymbol.name,
+        to: item.symbol.name,
+        kind: item.edge.kind,
+        condition: item.edge.condition,
+        line: item.edge.line,
+        fromFile: sourceSymbol.file,
+        toFile: item.symbol.file,
+      })
+    }
     for (const file of files) {
       const tree = this.loadTree(file)
       if (tree === undefined) {
-        skipped.push(`${file}: no stored tree`)
+        skipped.push(`${file}: no stored syntax tree`)
         continue
       }
       const symbols = this.getSymbols(file)
-      const byId = new Map(symbols.map(symbol => [symbol.id, symbol]))
       const lines = tree.source.split('\n')
       for (const symbol of symbols) {
         if (!['class', 'interface', 'function', 'method'].includes(symbol.kind)) continue
         const declaration = findDeclaration(tree.root, symbol)
-        if (declaration === undefined) continue
+        if (declaration === undefined) {
+          skipped.push(`${file}: declaration node for ${symbol.name} not found`)
+          continue
+        }
         const facts = declarationFacts(declaration)
         const incoming = incomingEdges(db, symbol.id).length
         const declarationLine = lines[symbol.range.start.line] ?? ''
         const exported = /export\s+(default\s+)?(async\s+)?(function\*?|class|const|let|var)\s+/.test(declarationLine)
           || new RegExp(`export\\s*\\{[^}]*\\b${symbol.name}\\b`).test(tree.source)
         const members = symbols.filter(candidate => candidate.parent === symbol.id).length
+        // Entry points: exported API, or a top-level callable with no callers.
+        const entry = exported || (symbol.parent === undefined && incoming === 0 && (symbol.kind === 'function' || symbol.kind === 'method'))
         const responsibilities = {
           publicApi: exported,
-          entry: !exported && (symbol.kind === 'function' || symbol.kind === 'method') && incoming === 0,
+          entry,
           sideEffects: facts.sideEffects,
           decisions: facts.decisions,
           returns: facts.returns,
@@ -752,26 +785,51 @@ export class WorkspaceCodeMap {
           members,
           responsibilities,
         })
-        if (responsibilities.publicApi || responsibilities.entry) {
-          entryPoints.push({ name: symbol.name, file, line: symbol.range.start.line + 1 })
-        }
-        for (const item of outgoingEdges(db, symbol.id, { includeExternal: false })) {
-          if (byId.get(item.symbol.id) === undefined && item.symbol.package !== undefined) continue
-          interactions.push({
-            from: symbol.name,
-            to: item.symbol.name,
-            kind: item.edge.kind,
-            condition: item.edge.condition,
-            line: item.edge.line,
-            fromFile: file,
-            toFile: item.symbol.file,
-          })
-        }
+        if (entry) entryPoints.push({ name: symbol.name, file, line: symbol.range.start.line + 1 })
+        roleSymbolIds.push(symbol.id)
       }
     }
     const depth = Math.max(1, options.depth ?? 1)
-    const limitedInteractions = depth === 1 ? interactions : interactions
-    return { roles, interactions: limitedInteractions, entryPoints, skipped, depth }
+    let frontier = [...new Set(roleSymbolIds)]
+    const visited = new Set(frontier)
+    for (let level = 0; level < depth && frontier.length > 0; level++) {
+      const next = []
+      for (const id of frontier) {
+        const source = db.prepare('SELECT * FROM symbols WHERE id = ?').get(id)
+        if (source === undefined) continue
+        for (const item of outgoingEdges(db, id, { includeExternal: false })) {
+          collectInteraction(toSymbol(source), item)
+          if (!visited.has(item.symbol.id)) {
+            visited.add(item.symbol.id)
+            next.push(item.symbol.id)
+          }
+        }
+      }
+      frontier = next
+    }
+    return { roles, interactions, entryPoints, skipped, depth }
+  }
+
+  /**
+   * Resolve the roles scope to indexed files.
+   * @param {{file?: string, files?: string[], domain?: string}} options Scope.
+   * @returns {string[]} Workspace-relative files.
+   */
+  rolesScopeFiles(options) {
+    if (Array.isArray(options.files) && options.files.length > 0) return options.files
+    if (typeof options.file === 'string' && options.file !== '') {
+      const all = this.listFiles()
+      const prefix = `${options.file.replace(/\\/g, '/')}`
+      const under = all.filter(file => file === prefix || file.startsWith(`${prefix}/`))
+      if (under.length > 0) return under
+      return [prefix]
+    }
+    if (typeof options.domain === 'string' && options.domain !== '') {
+      const domain = this.domainIndex().domains.find(candidate => candidate.name === options.domain || candidate.key === options.domain)
+      if (domain === undefined) throw new Error(`roles: domain not found: ${options.domain}`)
+      return domain.files
+    }
+    throw new Error('roles requires file_path, files, or domain')
   }
 
   /**
@@ -1028,7 +1086,7 @@ export class WorkspaceCodeMap {
     } catch {
       overrides = undefined
     }
-    const value = buildDomainIndex(this.listFiles(), symbolCountsByFile(db), fileCallEdges(db), overrides)
+    const value = buildDomainIndex(this.listFiles(), symbolCountsByFile(db), fileCallEdges(db), overrides, this.symbolListByFile(db))
     this.domainCache = { key, value }
     void this.persistDerived('domain-index.json.gz', {
       schemaVersion: 2,
@@ -1037,6 +1095,54 @@ export class WorkspaceCodeMap {
       ...value,
     })
     return value
+  }
+
+  /**
+   * Find indexed files whose import statements target one file.
+   * @param {string} file Workspace-relative path.
+   * @returns {string[]} Importing files, excluding the target itself.
+   */
+  filesImporting(file) {
+    const db = this.store()
+    const target = file.replace(/\\/g, '/')
+    const withoutExt = target.replace(/\.[^.]+$/, '')
+    const base = (target.split('/').pop() ?? target).replace(/\.[^.]+$/, '')
+    const rows = db.prepare('SELECT file, source FROM imports').all()
+    const byFile = new Map()
+    for (const row of rows) {
+      const importer = String(row.file)
+      if (!byFile.has(importer)) byFile.set(importer, [])
+      byFile.get(importer).push(String(row.source).replace(/\\/g, '/'))
+    }
+    const out = []
+    for (const [importer, sources] of byFile) {
+      if (importer === target) continue
+      const linked = sources.some(source =>
+        source === target
+        || source === withoutExt
+        || source === base
+        || source.endsWith(`/${base}`))
+      if (linked) out.push(importer)
+    }
+    return out
+  }
+
+  /**
+   * Group indexable symbols (functions, methods, classes, interfaces) by file.
+   * @param {DatabaseSync} db Open database.
+   * @returns {Map<string, {name: string, kind: string, line: number}[]>} Symbols per file, one-based lines.
+   */
+  symbolListByFile(db) {
+    const rows = db.prepare(
+      "SELECT file, name, kind, start_line FROM symbols WHERE package IS NULL AND kind IN ('function','method','class','interface') ORDER BY file, start_line",
+    ).all()
+    const out = new Map()
+    for (const row of rows) {
+      const file = String(row.file)
+      if (!out.has(file)) out.set(file, [])
+      out.get(file).push({ name: String(row.name), kind: String(row.kind), line: Number(row.start_line) + 1 })
+    }
+    return out
   }
 
   /**
@@ -1138,12 +1244,21 @@ export class WorkspaceCodeMap {
     map.index = counts(this.store())
     if (typeof options.search === 'string' && options.search !== '') {
       const matches = this.findSymbols(options.search, { substring: true })
-      map.searchResult = matches.slice(0, 30).map(symbol => ({
-        name: symbol.name,
-        kind: symbol.kind,
-        file: symbol.file,
-        line: symbol.range.start.line + 1,
-      }))
+      map.searchResult = matches.slice(0, 30).map(symbol => {
+        const callers = this.callers(symbol.name, symbol.file)
+        const callees = symbol.file === undefined
+          ? { status: 'not_found', candidates: [] }
+          : this.callees(symbol.name, symbol.file)
+        const entry = {
+          name: symbol.name,
+          kind: symbol.kind,
+          file: symbol.file,
+          line: symbol.range.start.line + 1,
+        }
+        if (callers.status === 'ok') entry.callers = callers.callers.slice(0, 5).map(item => item.symbol.name)
+        if (callees.status === 'ok') entry.callees = callees.internal.slice(0, 5).map(item => item.symbol.name)
+        return entry
+      })
     }
     return map
   }
@@ -1171,7 +1286,10 @@ export class WorkspaceCodeMap {
     const db = this.store()
     const sources = this.findSymbols(sourceName, { file, carrier })
     if (sources.length === 0) return undefined
-    const targetMatches = symbolsByName(db, targetName, { limit: LOOKUP_LIMIT + 1 })
+    // Exact target names first, then the reference's substring fallback, so a
+    // partial target still traces when no declaration matches it exactly.
+    let targetMatches = symbolsByName(db, targetName, { limit: LOOKUP_LIMIT + 1 })
+    if (targetMatches.length === 0) targetMatches = symbolsByNamePart(db, targetName, { limit: LOOKUP_LIMIT + 1 })
     if (targetMatches.length === 0) return undefined
     const truncatedTargets = targetMatches.length > LOOKUP_LIMIT
     const targets = new Map(targetMatches.slice(0, LOOKUP_LIMIT).map(symbol => [symbol.id, symbol]))
@@ -1274,6 +1392,7 @@ export class WorkspaceCodeMap {
 
     let repaired = []
     if (options.repair === true && (violations.length > 0 || orphanSymbols.length > 0 || dangling.length > 0)) {
+      let committed = false
       db.exec('BEGIN IMMEDIATE')
       try {
         db.prepare(
@@ -1284,15 +1403,17 @@ export class WorkspaceCodeMap {
         ).run()
         for (const violation of violations) {
           if (violation.kind !== 'missing_on_disk') continue
-          removeFile(db, violation.detail)
+          removeFileRows(db, violation.detail)
           known.delete(violation.detail)
         }
         db.exec('COMMIT')
+        committed = true
       } catch (error) {
         db.exec('ROLLBACK')
         errors.push(`repair failed: ${String(error)}`)
       }
-      repaired = violations
+      // Only claim repairs after the transaction commits.
+      if (committed) repaired = violations
     }
 
     if (options.repair === true && treeMismatches.length > 0) {

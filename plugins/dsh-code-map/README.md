@@ -55,7 +55,7 @@ Turns the requirement into an implementable target graph and verifies it against
 - `write`: requirement, acceptance criteria, roles, interactions, files, methods, dependencies, and ordered tasks.
 - `read`: the stored graph and dependency order.
 - `check`: closure (role carriers, interaction methods, AC coverage, acyclic dependencies).
-- `verify`: index and AST check that every file is indexed, every role carrier is a class/interface, and every method exists under its carrier.
+- `verify`: index and AST check; each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method under a different carrier). Files must be indexed, role carriers must be class/interface declarations, and methods must exist under their carrier. Only a fully ok graph verifies.
 
 The **Code agent** preset implements the reference agent's loop on top of it: clarify the requirement, write and check the goal graph, present it through plan mode, implement the graph's nodes in dependency order, verify the graph, run project tests, then request an independent review. Completion evidence is a verified graph plus passing tests.
 
@@ -121,7 +121,7 @@ TypeScript, TSX, JavaScript/JSX, Python, Go, Rust, Java, Kotlin, C, C++, Ruby, P
 - `flow`, `flow_domain`, and `generate_tests` parse source directly; other operations use the index.
 - Cross-file resolution uses same-file, carrier, import-scope, then unique-global matching; ambiguous names produce no edge.
 - Only module-level variables and constants enter the symbol table; locals are skipped because they dominate large repositories without helping navigation.
-- External callees are recorded only when the receiver is imported from a declared package; undeclared packages produce no edge, and resolved versions annotate the external symbol (`package@version`).
+- Named-package imports become package external edges (resolved versions annotate the symbol as `package@version`); unattributable bare calls are recorded as `<global>`. Edges are filtered by declaration only when the workspace has a recognized manifest (package.json/pyproject/go.mod/Cargo.toml/pom/gradle); without one, all external edges are kept.
 - Test/fixture call edges are skipped by default (`indexTestCalls: false`) because they dominate volume; their symbols remain indexed.
 - Control flow is a structured block/edge outline; it does not include the reference implementation's full taint/def-use data flow.
 - Domain/layer classification is a deterministic path heuristic; `get_domain_summary` in the reference used an LLM, this port does not.
