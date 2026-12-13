@@ -223,7 +223,7 @@ meta(key, value)
 ## 5. 有意的差异
 
 1. **工具分组**：15 项能力收敛为 5 个模型工具（`code_map`、`project_map`、`change_effect`、`generate_tests`、`goal_graph`），能力不缺失，只合并 schema 以控制上下文成本。
-2. **目标图取代 spec/plan graph**：原文用 `spec_write`/`plan_write`/`plan_check`/`plan_verify` 管理图；这里用 `goal_graph write/read/check/verify` 一份 JSON 图，`verify` 直接对 AST 符号校验方法是否存在、载体是否是 class/interface。差异是图结构更聚焦（角色/交互/文件/方法/依赖/任务），没有原图的 C1–C10 闭包体系。
+2. **目标图取代 spec/plan graph**：原文用 `spec_write`/`plan_write`/`plan_check`/`plan_verify` 管理图；这里用 `goal_graph write/read/check/verify` 一份 JSON 图，`verify` 直接对 AST 符号校验方法是否存在、载体是否是 class/interface。差异是图结构更聚焦（角色/交互/文件/方法/依赖/任务），没有原图的 C1–C10 闭包体系。工具描述内嵌完整最小示例；写入失败逐条报 JSON 路径与期望形状，并归一常见字段名误写（真实会话中模型曾连续 7 次猜错 carrier/implements/fileIds 字段）。
 3. **增量重算**：部分索引只重算变化文件的边，完整扫描或删除时全量重算；比原文四阶段定向修复简单，代价是新增/删除同名符号可能让旧边短暂过期，直到下一次完整重算。
 4. **预算与后台**：原文按全库/单文件门控；这里增加前台查询预算、focus 优先与后台切片，换取大仓库下的可用性；`fs/observed` 驱动去抖增量重索引。
 5. **控制流**：移植 CFG 轮廓、调用点、返回/抛出、常量条件/解析错误诊断与指标；未移植污点与 def-use 数据流。

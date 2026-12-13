@@ -33,7 +33,44 @@ function collection(graph, key, errors) {
 }
 
 /**
- * Validate the graph structure and its references.
+ * Deep-copy a graph, folding the common field-name mistakes models make into
+ * the canonical shape so validation errors name the real problem.
+ * @param {object} input Candidate graph.
+ * @returns {object} Normalized copy.
+ */
+function normalizeGraph(input) {
+  const graph = structuredClone(input)
+  for (const role of graph.roles ?? []) {
+    const carrier = role.carrier
+    if (carrier !== null && typeof carrier === 'object') {
+      if (carrier.fileId === undefined && typeof carrier.file === 'string') carrier.fileId = carrier.file
+      if (carrier.fileId === undefined && typeof carrier.id === 'string') carrier.fileId = carrier.id
+    }
+  }
+  for (const method of graph.methods ?? []) {
+    if (method.fileId === undefined && typeof method.file === 'string') method.fileId = method.file
+    if (method.implements === undefined) {
+      if (typeof method.interaction === 'string') method.implements = method.interaction
+      else if (typeof method.interactionId === 'string') method.implements = method.interactionId
+    }
+    const carrier = method.carrier
+    if (carrier !== null && typeof carrier === 'object') {
+      if (method.fileId === undefined && typeof carrier.file === 'string') method.fileId = carrier.file
+      if (method.fileId === undefined && typeof carrier.id === 'string') method.fileId = carrier.id
+      if (method.carrier === undefined && typeof carrier.symbol === 'string') method.carrier = carrier.symbol
+    }
+  }
+  for (const task of graph.tasks ?? []) {
+    if (task.fileIds === undefined && Array.isArray(task.files)) task.fileIds = task.files
+    if (task.methodIds === undefined && Array.isArray(task.methods)) task.methodIds = task.methods
+  }
+  return graph
+}
+
+/**
+ * Validate the graph structure and its references. Errors name the JSON path,
+ * the expected shape, and the received value so a model can fix the graph
+ * without guessing.
  * @param {unknown} input Candidate graph.
  * @returns {{errors: string[], graph?: object}} Validation result.
  */
@@ -42,7 +79,7 @@ export function validateGraph(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     return { errors: ['graph must be an object'] }
   }
-  const graph = input
+  const graph = normalizeGraph(input)
   if (graph.version !== GRAPH_VERSION) errors.push(`version must be ${GRAPH_VERSION}`)
   if (typeof graph.requirement !== 'string' || graph.requirement.trim() === '') {
     errors.push('requirement must be a non-empty string')
@@ -65,56 +102,67 @@ export function validateGraph(input) {
     }
     ids[key] = seen
   }
-  const assertRef = (collectionName, itemId, reference, set) => {
-    if (typeof reference !== 'string' || !set.has(reference)) {
-      errors.push(`${collectionName} "${itemId}" references unknown id "${String(reference)}"`)
-    }
+  const assertRef = (itemId, field, reference, set, target) => {
+    if (typeof reference === 'string' && set.has(reference)) return
+    errors.push(`${itemId}.${field} must reference ${target}; received ${JSON.stringify(reference)}`)
   }
-  for (const ac of graph.acs ?? []) {
-    if (typeof ac.text !== 'string' || ac.text.trim() === '') errors.push(`AC "${ac.id}" needs text`)
+  for (const [index, ac] of (graph.acs ?? []).entries()) {
+    if (typeof ac.text !== 'string' || ac.text.trim() === '') errors.push(`acs[${index}].text must be a non-empty string`)
   }
-  for (const role of graph.roles ?? []) {
-    if (typeof role.name !== 'string' || role.name === '') errors.push(`role "${role.id}" needs name`)
-    if (role.carrier === undefined) errors.push(`role "${role.id}" needs a carrier`)
-    else {
-      assertRef('role', role.id, role.carrier.fileId, ids.files)
-      if (typeof role.carrier.symbol !== 'string' || role.carrier.symbol === '') {
-        errors.push(`role "${role.id}" carrier needs symbol`)
+  for (const [index, role] of (graph.roles ?? []).entries()) {
+    if (typeof role.name !== 'string' || role.name === '') errors.push(`roles[${index}].name must be a non-empty string`)
+    const carrier = role.carrier
+    if (carrier === undefined || carrier === null) {
+      errors.push(`roles[${index}].carrier is required: {"fileId": "<files[].id>", "symbol": "<class or interface name>"}`)
+    } else if (typeof carrier === 'string') {
+      errors.push(`roles[${index}].carrier must be {"fileId": "<files[].id>", "symbol": "<class or interface name>"}; received the string "${carrier}"`)
+    } else {
+      assertRef(`roles[${index}] ("${role.id}")`, 'carrier.fileId', carrier.fileId, ids.files, 'files[].id')
+      if (typeof carrier.symbol !== 'string' || carrier.symbol === '') {
+        errors.push(`roles[${index}].carrier.symbol must be a non-empty string (the class or interface name); received ${JSON.stringify(carrier.symbol)}`)
       }
     }
-    for (const interactionId of role.interactions ?? []) {
-      assertRef('role', role.id, interactionId, ids.interactions)
+    for (const [refIndex, interactionId] of (role.interactions ?? []).entries()) {
+      assertRef(`roles[${index}] ("${role.id}")`, `interactions[${refIndex}]`, interactionId, ids.interactions, 'interactions[].id')
     }
   }
-  for (const interaction of graph.interactions ?? []) {
-    if (typeof interaction.name !== 'string' || interaction.name === '') errors.push(`interaction "${interaction.id}" needs name`)
+  for (const [index, interaction] of (graph.interactions ?? []).entries()) {
+    if (typeof interaction.name !== 'string' || interaction.name === '') errors.push(`interactions[${index}].name must be a non-empty string`)
   }
-  for (const file of graph.files ?? []) {
-    if (typeof file.path !== 'string' || file.path === '') errors.push(`file "${file.id}" needs path`)
-    for (const dependency of file.dependsOn ?? []) assertRef('file', file.id, dependency, ids.files)
+  for (const [index, file] of (graph.files ?? []).entries()) {
+    if (typeof file.path !== 'string' || file.path === '') errors.push(`files[${index}].path must be a non-empty workspace-relative path`)
+    for (const [depIndex, dependency] of (file.dependsOn ?? []).entries()) {
+      assertRef(`files[${index}] ("${file.id}")`, `dependsOn[${depIndex}]`, dependency, ids.files, 'files[].id')
+    }
   }
-  for (const method of graph.methods ?? []) {
-    if (typeof method.name !== 'string' || method.name === '') errors.push(`method "${method.id}" needs name`)
-    assertRef('method', method.id, method.fileId, ids.files)
-    if (method.implements !== undefined) assertRef('method', method.id, method.implements, ids.interactions)
+  for (const [index, method] of (graph.methods ?? []).entries()) {
+    if (typeof method.name !== 'string' || method.name === '') errors.push(`methods[${index}].name must be a non-empty string`)
+    assertRef(`methods[${index}] ("${method.id}")`, 'fileId', method.fileId, ids.files, 'files[].id')
+    if (method.implements !== undefined) {
+      assertRef(`methods[${index}] ("${method.id}")`, 'implements', method.implements, ids.interactions, 'interactions[].id')
+    }
     if (method.carrier !== undefined && (typeof method.carrier !== 'string' || method.carrier === '')) {
-      errors.push(`method "${method.id}" carrier must be a non-empty string`)
+      errors.push(`methods[${index}].carrier must be a non-empty string (the class or interface name); received ${JSON.stringify(method.carrier)}`)
     }
   }
   const covered = new Set()
-  for (const task of graph.tasks ?? []) {
+  for (const [index, task] of (graph.tasks ?? []).entries()) {
     if (typeof task.order !== 'number' || !Number.isInteger(task.order) || task.order < 1) {
-      errors.push(`task "${task.id}" needs a positive integer order`)
+      errors.push(`tasks[${index}].order must be a positive integer`)
     }
-    for (const fileId of task.fileIds ?? []) assertRef('task', task.id, fileId, ids.files)
-    for (const methodId of task.methodIds ?? []) assertRef('task', task.id, methodId, ids.methods)
-    for (const acId of task.acs ?? []) {
-      assertRef('task', task.id, acId, ids.acs)
+    for (const [refIndex, fileId] of (task.fileIds ?? []).entries()) {
+      assertRef(`tasks[${index}] ("${task.id}")`, `fileIds[${refIndex}]`, fileId, ids.files, 'files[].id')
+    }
+    for (const [refIndex, methodId] of (task.methodIds ?? []).entries()) {
+      assertRef(`tasks[${index}] ("${task.id}")`, `methodIds[${refIndex}]`, methodId, ids.methods, 'methods[].id')
+    }
+    for (const [refIndex, acId] of (task.acs ?? []).entries()) {
+      assertRef(`tasks[${index}] ("${task.id}")`, `acs[${refIndex}]`, acId, ids.acs, 'acs[].id')
       covered.add(acId)
     }
   }
   for (const ac of graph.acs ?? []) {
-    if (!covered.has(ac.id)) errors.push(`AC "${ac.id}" is not covered by any task`)
+    if (!covered.has(ac.id)) errors.push(`AC "${ac.id}" is not covered by any task.acs`)
   }
   if (errors.length === 0 && hasDependencyCycle(graph)) errors.push('file dependencies contain a cycle')
   return errors.length === 0 ? { errors, graph } : { errors }

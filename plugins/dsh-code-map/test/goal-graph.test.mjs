@@ -107,6 +107,31 @@ test('validateGraph rejects incomplete graphs', () => {
   assert.deepEqual(validateGraph(graph).errors, [])
 })
 
+test('validateGraph folds common field-name mistakes', () => {
+  const graph = sampleGraph()
+  graph.roles[0].carrier = { file: 'F1', symbol: 'Greeter' }
+  graph.methods[0].file = 'F1'
+  delete graph.methods[0].fileId
+  graph.methods[0].interaction = 'I1'
+  delete graph.methods[0].implements
+  graph.tasks[0].files = ['F1']
+  delete graph.tasks[0].fileIds
+  graph.tasks[0].methods = ['M1']
+  delete graph.tasks[0].methodIds
+  assert.deepEqual(validateGraph(graph).errors, [])
+})
+
+test('validateGraph errors name the JSON path and expected shape', () => {
+  const graph = sampleGraph()
+  graph.roles[0].carrier = { symbol: '' }
+  const result = validateGraph(graph)
+  assert.ok(result.errors.some(error => error.includes('roles[0].carrier.symbol must be a non-empty string')), JSON.stringify(result.errors))
+  assert.ok(result.errors.some(error => error.includes('carrier.fileId must reference files[].id')), JSON.stringify(result.errors))
+  const stringCarrier = sampleGraph()
+  stringCarrier.roles[0].carrier = 'F1'
+  assert.ok(validateGraph(stringCarrier).errors.some(error => error.includes('roles[0].carrier must be')), JSON.stringify(validateGraph(stringCarrier).errors))
+})
+
 test('checkGraph reports missing carriers and methods', () => {
   const graph = sampleGraph()
   graph.methods = []
@@ -151,9 +176,8 @@ test('goal_graph tool writes, reads, checks, and verifies', async () => {
     assert.match(checked, /ok/)
     const verified = await tool.execute({ operation: 'verify' }, { agent, signal })
     assert.match(verified, /Goal graph verify: verified/)
-    await assert.rejects(
-      () => tool.execute({ operation: 'write', graph: { version: 1 } }, { agent, signal }),
-      /invalid graph/,
-    )
+    const rejected = await tool.execute({ operation: 'write', graph: { version: 1 } }, { agent, signal })
+    assert.match(rejected, /Goal graph rejected/)
+    assert.match(rejected, /roles\[0\]|acs must be an array/)
   })
 })

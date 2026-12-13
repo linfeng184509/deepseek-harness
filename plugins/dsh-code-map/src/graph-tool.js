@@ -23,12 +23,27 @@ import {
 export const GOAL_GRAPH_DESCRIPTION = `Maintain the session's goal graph: the requirement turned into an implementable target state.
 
 Operations:
-- write: replace the graph with a complete target graph. Provide requirement, acs, roles, interactions, files, methods, and tasks.
+- write: replace the graph with a complete target graph.
 - read: show the stored graph and its task order.
 - check: validate closure: every role has a carrier, every interaction has a method, every AC is covered, and dependencies are acyclic.
 - verify: check the graph against the indexed code. Files must be indexed, role carriers must be class/interface declarations, and methods must exist (with the carrier when given). A verified graph plus passing tests is the completion evidence.
 
-A role maps responsibility and interactions; a file carries roles; a method implements an interaction and states its input/output; a task names the files, methods, and ACs it completes in dependency order. Write the graph before editing production code, then implement it.`
+A role maps responsibility and interactions; a file carries roles; a method implements an interaction and states its input/output; a task names the files, methods, and ACs it completes in dependency order. Write the graph before editing production code, then implement it.
+
+Minimal valid graph for write (exact field names; every role needs a carrier, every interaction needs a method, every AC needs a task):
+
+{
+  "version": 1,
+  "requirement": "one sentence",
+  "acs": [{ "id": "AC-1", "text": "observable acceptance criterion" }],
+  "roles": [{ "id": "R1", "name": "Greeter", "responsibility": "what it owns", "carrier": { "fileId": "F1", "symbol": "Greeter" }, "interactions": ["I1"] }],
+  "interactions": [{ "id": "I1", "name": "hello", "data": "name string -> greeting string" }],
+  "files": [{ "id": "F1", "path": "src/greeter.ts", "dependsOn": [] }],
+  "methods": [{ "id": "M1", "fileId": "F1", "carrier": "Greeter", "name": "hello", "implements": "I1", "input": "name: string", "output": "string" }],
+  "tasks": [{ "id": "T1", "order": 1, "fileIds": ["F1"], "methodIds": ["M1"], "acs": ["AC-1"] }]
+}
+
+Role carriers reference files[].id through carrier.fileId and the class or interface name through carrier.symbol. Methods reference files[].id through fileId and interactions[].id through implements. Tasks reference files[].id, methods[].id, and acs[].id. On write failure the error lists every problem with its JSON path; fix all of them and write again.`
 
 export const GOAL_GRAPH_PARAMETERS = {
   type: 'object',
@@ -77,7 +92,10 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
         }
         const validation = validateGraph(args.graph)
         if (validation.errors.length > 0) {
-          throw new Error(`goal_graph: invalid graph\n${validation.errors.map(error => `- ${error}`).join('\n')}`)
+          return [
+            'Goal graph rejected; nothing was stored. Fix every item below and call write again:',
+            ...validation.errors.map(error => `- ${error}`),
+          ].join('\n')
         }
         await store.write(sessionId, validation.graph)
         const check = checkGraph(validation.graph)

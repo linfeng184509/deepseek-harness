@@ -48,10 +48,12 @@
 
 ### `goal_graph`
 
-- `write`：需求、验收标准、角色、交互、文件、方法、依赖、有序任务。
+- `write`：需求、验收标准、角色、交互、文件、方法、依赖、有序任务。工具描述内嵌一个完整的最小合法图示例；字段名以示例为准。
 - `read`：读取图与依赖顺序。
 - `check`：角色载体、交互方法、AC 覆盖、依赖无环。
 - `verify`：对 AST 符号校验文件已索引、角色载体是 class/interface、方法在载体下存在。
+
+写入被拒绝时不存储任何内容，错误逐条给出 JSON 路径、期望形状与收到的值（例如 `roles[0].carrier must be {"fileId": ..., "symbol": ...}`）；常见字段名误写（`carrier.file`、`interaction`、`task.files`）会被自动归一为规范字段。
 
 ## AST 树与一致性
 

@@ -27,6 +27,8 @@ The requirement becomes a target state, not a prose plan. Write it with goal_gra
 - methods: the method that implements each interaction, with its file carrier, carrier symbol, input, and output;
 - tasks: the ordered work items, each naming the files, methods, and ACs it completes.
 
+Follow the minimal graph example in the goal_graph description exactly; a write failure lists every problem with its JSON path, so fix all of them and write again.
+
 Then call goal_graph check. A closed graph has a carrier for every role, a method for every interaction, coverage for every AC, and an acyclic dependency order. Fix the graph before presenting it; approval still comes through exit_plan_mode.
 
 ## 3. Plan and execution order
