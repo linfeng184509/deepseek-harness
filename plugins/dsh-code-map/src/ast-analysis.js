@@ -242,6 +242,20 @@ export function metricsFor(declaration, symbol) {
 }
 
 /**
+ * Read the parameter names of one declaration.
+ * @param {any} declaration Declaration node.
+ * @returns {string[]} Parameter names, in declaration order.
+ */
+export function parameterNames(declaration) {
+  const params = declaration.childForFieldName('parameters')
+  if (params === null) return []
+  return namedChildren(params)
+    .filter(child => child.isNamed)
+    .map(child => child.childForFieldName('pattern')?.text ?? child.childForFieldName('name')?.text ?? child.text.replace(/:.*$/, ''))
+    .filter(name => name !== '')
+}
+
+/**
  * Build a structured control-flow report for one declaration.
  * @param {any} declaration Declaration node.
  * @param {object} symbol Extracted symbol.
@@ -350,6 +364,7 @@ export function controlFlowFor(declaration, symbol, options = {}) {
   }
   return {
     symbol: { name: symbol.name, kind: symbol.kind, file: symbol.file, line: symbol.range.start.line + 1, endLine: symbol.range.end.line + 1 },
+    parameters: parameterNames(declaration),
     blocks,
     edges,
     calls,

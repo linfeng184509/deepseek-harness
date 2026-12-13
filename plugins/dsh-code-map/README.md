@@ -46,7 +46,7 @@ Runs `git status`, diffs each changed file's symbols against `HEAD` (added, remo
 
 ### `generate_tests`
 
-Branch-driven test skeleton for TypeScript/JavaScript (vitest or jest), Python (pytest), Go, and Rust. Starter code only; assertions must be filled in and run.
+Builds a test skeleton from the same control-flow report as `code_map operation=control_flow`: one case per branch edge, loop entry and skip, throw path, and optional boundary comparisons (plus empty/zero inputs). Supports TypeScript/JavaScript (vitest or jest), Python (pytest), Go, and Rust. Starter code only; assertions must be filled in and run.
 
 ### `goal_graph`
 
@@ -120,7 +120,11 @@ TypeScript, TSX, JavaScript/JSX, Python, Go, Rust, Java, Kotlin, C, C++, Ruby, P
 ## Security and limits
 
 - The index reads source files directly from the workspace; it does not use the DSH filesystem service and therefore does not inherit its policy. It only reads files inside the session workspace and writes only to its own state directory.
-- `flow`, `flow_domain`, and `generate_tests` parse source directly; other operations use the index.
+- `flow` and `flow_domain` parse source directly; `generate_tests` reads the indexed control-flow report and other operations use the index. `flow` rejects paths outside the session workspace.
+- Discovery stops at `maxFiles`; the tool reports the truncation in its result and files past the cap stay unindexed until the cap or `excludes` change.
+- Indexing assumes a local workspace. `change_effect` runs `git` at the workspace root, so remote (SSH) workspaces are not supported.
+- Resolution runs synchronously in the host process. A large first index or a full re-resolve can block the session for seconds; ordinary edits re-resolve only the edited files.
+- External package symbols are upserted and never garbage-collected, so that table grows with the number of distinct `package.symbol` pairs in the workspace.
 - Cross-file resolution uses same-file, carrier, import-scope, then unique-global matching; ambiguous names produce no edge.
 - Only module-level variables and constants enter the symbol table; locals are skipped because they dominate large repositories without helping navigation.
 - Named-package imports become package external edges (resolved versions annotate the symbol as `package@version`); unattributable bare calls are recorded as `<global>`. Edges are filtered by declaration only when the workspace has a recognized manifest (package.json/pyproject/go.mod/Cargo.toml/pom/gradle); without one, all external edges are kept.

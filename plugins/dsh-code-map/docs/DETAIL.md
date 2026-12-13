@@ -40,7 +40,7 @@
 
 ### `generate_tests`
 
-为 TypeScript/JavaScript（vitest/jest）、Python（pytest）、Go、Rust 生成分支驱动的测试骨架；断言需补全并运行。
+从与 `code_map operation=control_flow` 相同的控制流报告生成测试骨架：每条分支边、循环进入/跳过、抛出路径各一例，`boundary` 再补比较边界与空/零输入。支持 TypeScript/JavaScript（vitest/jest）、Python（pytest）、Go、Rust；断言需补全并运行。
 
 ### `change_effect`
 

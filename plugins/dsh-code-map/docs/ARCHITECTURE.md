@@ -84,13 +84,12 @@ plugins/dsh-code-map/
     goal-graph.js       # 目标图：校验、闭合检查、AST 校验、存储
     flow.js             # Mermaid 流程图
     ignore.js           # .gitignore 子集
-    tool.js             # code_map 工具（9 个操作）
+    tool.js             # code_map 工具（19 个操作）
     project-tool.js     # project_map 工具（7 个视图）
     change-tool.js      # change_effect 工具（git + 调用方）
-    testgen-tool.js     # generate_tests 工具
+    testgen-tool.js     # generate_tests 工具（控制流报告 → 测试骨架）
     graph-tool.js       # goal_graph 工具
-    prompts.js          # Code agent 人设文本
-  vendor/               # web-tree-sitter + 7 个 grammar wasm
+  vendor/               # web-tree-sitter + 14 个 grammar wasm
   locale/en.json, zh.json
   docs/DETAIL.md, ARCHITECTURE.md
   icon.svg
@@ -126,8 +125,8 @@ meta(key, value)
 
 1. `discoverFiles()`：递归读取目录，应用内置忽略目录、`.gitignore` 栈、`excludes`、深度与文件数上限；排序保证确定性。
 2. `runIndex({budgetMs, focusFiles})`：可把请求文件提到队首；对每个文件先 `stat` 快路，变化才读内容并比较 hash；跳过生成数据与超大文件；内容 hash 相同只更新 stat，不同则整棵解析（不做 tree edit 增量，原因见第 4 节 tree-cache 行）；解析后抽取事实、序列化并 gzip 压缩语法树；结果每 50 个文件一个事务写入。
-3. 删除：发现集合之外的旧文件删除；发现 0 文件且库内非空时保护现有索引。
-4. 解析边：完整扫描时全量重算；部分扫描时只重算本次变化文件的边（`replaceCallsForFiles`），完整扫描或发生删除时全量重算。
+3. 删除：发现集合之外的旧文件删除；发现 0 文件且库内非空时保护现有索引；发现数触达 `maxFiles` 时置 `discoveryTruncated`，由工具结果报告，不静默截断。
+4. 落库与解析边：同一事务内按符号 id 差分写入（只删除消失的符号、其余原地 upsert），避免 `calls` 的 `ON DELETE CASCADE` 清掉其他文件指向该文件的入边；外部符号同样 upsert。解析边时，符号集合未变的文件只重算自身出边（`replaceCallsForFiles`），出现新增/删除符号、删除文件或强制刷新时全量重算，因为跨文件解析结果可能变化。
 5. 预算与后台：工具调用传 `queryBudgetMs`（默认 2.5s）并要求当前文件优先；返回 `truncated` 后由插件调度后台切片（3s/片，`unref` 定时器）直到完成。
 6. 并发去重：同一工作区共享一个 `ensureIndexed` in-flight promise。
 
@@ -178,7 +177,7 @@ meta(key, value)
 - `code_map`（9 操作）：`getSymbols`、`callees`、`trace`、`flow`、`callers`、`metrics`、`control_flow`、`roles`、`flow_domain`。
 - `project_map`（7 视图）：`map`、`layers`、`domain`、`list_files`、`runbook`、`testing_guide`、`projects`。
 - `change_effect`：`git status` + 受影响调用方。
-- `generate_tests`：分支驱动测试骨架。
+- `generate_tests`：从控制流报告生成测试骨架（分支边、循环进入/跳过、抛出路径、边界比较）。
 - `goal_graph`：`write`、`read`、`check`、`plan`、`graph`、`verify`；另有浏览器半边 `client/index.js` 把 `goal_graph` 结果内联画成目标图。
 
 工具注册在 Host 作用域，所有预设可见；工具描述本身承担使用时机说明，不额外注册系统提示段（DSH 不建议为新工具加 guidance）。
@@ -214,18 +213,18 @@ meta(key, value)
 | `assess-edit.ts`、`node-diff.ts` | `src/change-tool.js` + `src/node-diff.js` | 变更文件符号级 diff + 调用方影响；不做任意子树 diff |
 | `noun-extract.ts` | `src/nouns.js` | 标识符/注释/字符串名词索引 + `nouns`/`files_by_nouns` |
 | `package-resolver/*` | `src/package-resolver.js` | npm/Python/Go/Cargo/Maven/Gradle 声明与版本解析 |
-| `generate-tests`（tool/） | `src/testgen-tool.js` | 分支驱动测试骨架 |
+| `generate-tests`（tool/） | `src/testgen-tool.js` | 从 `control_flow` 报告生成测试骨架 |
 | `tool.ts`（`code`） | `src/tool.js`（`code_map`） | 四操作 + callers/metrics/control_flow/roles/flow_domain |
 | `plugins/tools/tool-code-map.ts`（15 工具） | `src/*-tool.js` | 收敛为 5 个工具，覆盖 15 项能力 |
-| `agent/prompt/code.txt`、`spec_write`/`plan_write`/`plan_verify` | `src/prompts.js`、`src/goal-graph.js`、`cordis.patch.yml` | 目标图取代 spec/plan graph；`goal_graph verify` 取代 `plan_verify` |
+| `agent/prompt/code.txt`、`spec_write`/`plan_write`/`plan_verify` | `cordis.patch.yml`、`src/goal-graph.js` | 目标图取代 spec/plan graph；`goal_graph verify` 取代 `plan_verify`；人设直接写在 bundle patch 的 persona 里 |
 | `agent/agent.ts`（`code` 定义、权限） | `cordis.patch.yml` 预设 | DSH 用预设组合与沙箱/审批表达权限 |
 
 ## 5. 有意的差异
 
 1. **工具分组**：15 项能力收敛为 5 个模型工具（`code_map`、`project_map`、`change_effect`、`generate_tests`、`goal_graph`），能力不缺失，只合并 schema 以控制上下文成本。
 2. **目标图取代 spec/plan graph**：原文用 `spec_write`/`plan_write`/`plan_check`/`plan_verify` 管理图；这里用 `goal_graph` 一份 JSON 图，操作 `write`/`read`/`check`/`plan`/`graph`/`verify`。图把需求落成目标态：角色→载体（class/interface）、交互→方法（连同输入/输出承载交互数据结构）、文件→`create`/`modify`/`delete` + 依赖、任务→文件/方法/AC。`plan` 按依赖排序（删除最后、反向依赖）；`graph` 渲染目标图（Mermaid 文本，或由 `graph-svg.js` 生成不依赖浏览器的 SVG 文件；角色→文件→方法→交互 + 依赖，建/改/删配色）；`verify` 对 AST 符号与索引校验文件已建/已改/已删、载体 kind、方法归属、交互调用路径。`write` 同时记录每个文件当时是否已存在（`baseline.files`），因此 `verify` 能识别「标成 create 但本来就有」这类错误。差异是图结构更聚焦，没有原图的 C1–C10 闭包体系。工具描述内嵌完整最小示例；写入失败逐条报 JSON 路径与期望形状，并归一常见字段名误写（真实会话中模型曾连续 7 次猜错 carrier/implements/fileIds 字段）。
-3. **增量重算**：部分索引只重算变化文件的边，完整扫描或删除时全量重算；比原文四阶段定向修复简单，代价是新增/删除同名符号可能让旧边短暂过期，直到下一次完整重算。
-4. **预算与后台**：原文按全库/单文件门控；这里增加前台查询预算、focus 优先与后台切片，换取大仓库下的可用性；`fs/observed` 驱动去抖增量重索引。
+3. **增量重算**：符号按 id 差分写入，内容变化（符号集合不变）只重算该文件的出边，入边因符号未被删除而保留；新增/删除符号或删除文件时全量重算。比原文四阶段定向修复简单，且在符号集合变化时没有旧边残留。
+4. **预算与后台**：原文按全库/单文件门控；这里增加前台查询预算、focus 优先与后台切片，换取大仓库下的可用性；`fs/observed` 驱动去抖增量重索引。预算只覆盖解析循环，跨文件解析仍同步执行（见 §8）。
 5. **控制流**：移植 CFG 轮廓、调用点、返回/抛出、常量条件/解析错误诊断与指标；未移植污点与 def-use 数据流。
 6. **flow/flow_domain**：原文 SCM 查询 + 控制流派生；这里直接 AST 遍历，输出 subgraph + 分支/循环/调用/终止节点，域模式按调用图连通分量分组。没有原文的副作用/警告节点。
 7. **外部包**：命名包导入建包外部边，版本以 `package@version` 标注；无法归属的裸调用恢复原版的 `<global>` 归因。仅当工作区存在可识别清单（package.json/pyproject/go.mod/Cargo.toml/pom/gradle）时才按 `declared()` 过滤；无清单时保留全部外部边（与原版「无 resolver 即保留」一致）。
@@ -274,9 +273,21 @@ meta(key, value)
 
 **未采纳的审计建议**：跨进程写锁（DSH 单 profile 单实例，SQLite WAL + `busy_timeout` 已够，文件锁收益低复杂度高）；`tree edit` 增量解析（见 §5.11，上游漂移未修复）；nouns 分词/停用词全量表对齐（收益低，现有切词满足 `files_by_nouns`）。
 
+## 7.2 正确性修复轮（调用图与可见性）
+
+复核调用图在增量路径上的行为后修复：
+
+- **增量丢边（P0）**：原实现 `DELETE FROM symbols WHERE file = ?` 再重插，`calls` 的外键级联会删掉其他文件指向该文件的入边，而截断的增量 pass 只重建被重解析文件的出边，边永久丢失且后续 pass 不再触发解析。现改为按 id 差分写入：只删除真正消失的符号，其余 `ON CONFLICT(id) DO UPDATE` 原地更新；外部符号同样 upsert。符号集合不变时只重算该文件出边，新增/删除符号、删除文件或强制刷新时全量重算。回归测试见 `test/incremental-edges.test.mjs`（入边保留、外部边保留、新增符号触发全量重解）。
+- **静默截断（P0）**：`maxFiles` 触达时 `discoveryTruncated` 进入 `ensureIndexed()` 返回值、`stats()` 与每个工具结果的 Index note；`metrics`/`control_flow` 对未索引文件报 `not indexed` 而非「no stored tree」。
+- **配置失效（P1）**：`queryBudgetMs` 加入配置校验并真正透传；`stateDir` 现在校验绝对路径（此前只校验非空字符串）。
+- **模型可见文案（P1）**：修正 `operation`/`file_path`/`symbol_name`/`roles` 的陈旧描述；`flow` 增加工作区包含校验，与 README 的边界声明一致。
+- **死代码（P2）**：删除未使用的 `src/prompts.js`，人设只保留在 `cordis.patch.yml` 一处。
+- **测试生成（P2）**：`generate_tests` 不再自行遍历分支，改为消费 `control_flow` 的块/边报告：每条分支边与循环进入/跳过各一例，抛出点各一例，`boundary` 追加比较边界与空/零输入；报告同时新增 `parameters`，供骨架与 `control_flow` 文本输出使用。回归测试见 `test/testgen.test.mjs`（含生成代码的语法树校验）。
+
 ## 8. 风险与后续
 
 - **索引规模**：持久化语法树使状态库显著变大（DSH 仓库约 515MB）；可用 `persistTrees: false`、`excludes`、`maxFiles` 控制。下一步可加按目录/包分区索引与 brotli 压缩。
 - **解析准确性**：多语言 callee 提取是通用启发式；Java/Kotlin 等语言的复杂表达式可能漏边。建议以真实仓库的查询结果做回归夹具。
 - **沙箱**：插件直接读文件系统，不经过 DSH 沙箱策略；只读工作区、只写状态目录，但应在文档与权限评估中明确。
+- **解析边同步执行**：`node:sqlite` 的 `DatabaseSync` 让跨文件解析占用主事件循环，预算无法中断它；大仓库首轮索引或全量重解会让会话停顿数秒。彻底解决需 worker thread 或异步 SQLite。
 - **安装验证**：插件包已在本仓库通过单元与 CLI 验证；在具体 profile 中的安装、工具可见性与预设可用性需在安装后用 `cordis_inspect_query`（Tool/Config）复核。

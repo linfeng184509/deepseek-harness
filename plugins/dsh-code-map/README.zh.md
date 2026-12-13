@@ -46,7 +46,7 @@ description: "从 o143code code-map 子系统移植到 DeepSeek Harness 的 tree
 
 ### `generate_tests`
 
-为 TypeScript/JavaScript（vitest 或 jest）、Python（pytest）、Go、Rust 生成分支驱动的测试骨架。只生成起始代码，断言需要补全并运行。
+从与 `code_map operation=control_flow` 相同的控制流报告生成测试骨架：每条分支边、循环进入/跳过、抛出路径各一例，`boundary` 再补比较边界与空/零输入。支持 TypeScript/JavaScript（vitest 或 jest）、Python（pytest）、Go、Rust。只生成起始代码，断言需要补全并运行。
 
 ### `goal_graph`
 
@@ -120,7 +120,11 @@ TypeScript、TSX、JavaScript/JSX、Python、Go、Rust、Java、Kotlin、C、C++
 ## 安全与限制
 
 - 索引直接读取工作区源码，不经过 DSH 文件服务，因此不继承其策略；它只读会话工作区内的文件，只写自己的状态目录。
-- `flow`、`flow_domain`、`generate_tests` 直接解析源码；其余操作走索引。
+- `flow`、`flow_domain` 直接解析源码；`generate_tests` 读取索引中的控制流报告，其余操作走索引。`flow` 拒绝会话工作区之外的路径。
+- 发现会在 `maxFiles` 处停止；工具结果会报告该截断，超出上限的文件在调整上限或 `excludes` 前不会被索引。
+- 索引假定工作区在本地：`change_effect` 在工作区根目录运行 `git`，因此不支持远端（SSH）工作区。
+- 解析边在宿主进程内同步执行：大仓库首轮索引或全量重解可能阻塞会话数秒；普通编辑只重解被编辑的文件。
+- 外部包符号只 upsert、不做回收，表会随工作区内不同 `package.symbol` 组合增长。
 - 跨文件解析顺序为：同文件 → carrier → import 作用域 → 全库唯一；同名多候选时不连边。
 - 只索引模块级变量/常量；函数内局部变量不进入符号表。
 - 命名包导入建包外部边（版本以 `package@version` 标注）；无法归属的裸调用记为 `<global>`。仅当工作区有可识别清单（package.json/pyproject/go.mod/Cargo.toml/pom/gradle）时才按声明过滤；无清单时保留全部外部边。
