@@ -94,8 +94,18 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
     description: GOAL_GRAPH_DESCRIPTION,
     parameters: GOAL_GRAPH_PARAMETERS,
     output: {
-      schema: { type: 'string' },
-      render: (_args, value) => [{ type: 'text', text: String(value) }],
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string' },
+          graph: { type: 'object', additionalProperties: true },
+        },
+        required: ['text'],
+      },
+      render: (_args, value) => [{ type: 'text', text: String(value.text) }],
+      // Persisted with the result for the client card; never model-visible.
+      presentationMeta: (_args, value) => ({ graph: value.graph ?? null }),
     },
     timeoutMs: 120_000,
     isConcurrencySafe: () => false,
@@ -109,10 +119,12 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
         }
         const validation = validateGraph(args.graph)
         if (validation.errors.length > 0) {
-          return [
-            'Goal graph rejected; nothing was stored. Fix every item below and call write again:',
-            ...validation.errors.map(error => `- ${error}`),
-          ].join('\n')
+          return {
+            text: [
+              'Goal graph rejected; nothing was stored. Fix every item below and call write again:',
+              ...validation.errors.map(error => `- ${error}`),
+            ].join('\n'),
+          }
         }
         // Capture whether each file already existed, so verify can tell a real
         // creation or deletion from a mislabelled modify.
@@ -132,26 +144,29 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
         await store.write(sessionId, validation.graph)
         const check = checkGraph(validation.graph)
         const order = topologicalOrder(validation.graph)
-        return [
-          `Goal graph written: ${validation.graph.requirement}`,
-          `Acceptance criteria: ${(validation.graph.acs ?? []).length}, roles: ${(validation.graph.roles ?? []).length}, files: ${(validation.graph.files ?? []).length}, methods: ${(validation.graph.methods ?? []).length}, tasks: ${(validation.graph.tasks ?? []).length}`,
-          `Dependency order: ${(order ?? []).join(' -> ') || '(none)'}`,
-          check.ok ? 'Graph check: ok' : `Graph check issues:\n${check.issues.map(issue => `  - ${issue}`).join('\n')}`,
-        ].join('\n')
+        return {
+          text: [
+            `Goal graph written: ${validation.graph.requirement}`,
+            `Acceptance criteria: ${(validation.graph.acs ?? []).length}, roles: ${(validation.graph.roles ?? []).length}, files: ${(validation.graph.files ?? []).length}, methods: ${(validation.graph.methods ?? []).length}, tasks: ${(validation.graph.tasks ?? []).length}`,
+            `Dependency order: ${(order ?? []).join(' -> ') || '(none)'}`,
+            check.ok ? 'Graph check: ok' : `Graph check issues:\n${check.issues.map(issue => `  - ${issue}`).join('\n')}`,
+          ].join('\n'),
+          graph: validation.graph,
+        }
       }
 
       const graph = await store.read(sessionId)
-      if (graph === undefined) return 'No goal graph stored for this session. Use goal_graph write to create one.'
+      if (graph === undefined) return { text: 'No goal graph stored for this session. Use goal_graph write to create one.' }
       const validation = validateGraph(graph)
       if (validation.errors.length > 0) {
-        return `Stored goal graph is invalid:\n${validation.errors.map(error => `- ${error}`).join('\n')}`
+        return { text: `Stored goal graph is invalid:\n${validation.errors.map(error => `- ${error}`).join('\n')}` }
       }
-      if (operation === 'read') return formatGraph(validation.graph)
-      if (operation === 'check') return formatCheck(checkGraph(validation.graph))
+      if (operation === 'read') return { text: formatGraph(validation.graph), graph: validation.graph }
+      if (operation === 'check') return { text: formatCheck(checkGraph(validation.graph)), graph: validation.graph }
       if (operation === 'plan') {
         const plan = executionPlan(validation.graph)
-        if (plan === undefined) return 'Cannot build a plan: file dependencies contain a cycle.'
-        return formatExecutionPlan(plan)
+        if (plan === undefined) return { text: 'Cannot build a plan: file dependencies contain a cycle.', graph: validation.graph }
+        return { text: formatExecutionPlan(plan), graph: validation.graph }
       }
       if (operation === 'graph') {
         const format = ['mermaid', 'svg', 'both'].includes(args.format) ? args.format : 'both'
@@ -189,7 +204,7 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
           output.push(`![Goal graph](<${svgPath}>)`)
         }
         if (mermaid !== undefined) output.push('', '```mermaid', mermaid, '```')
-        return output.join('\n')
+        return { text: output.join('\n'), graph: validation.graph }
       }
       if (operation !== 'verify') throw new Error(`Unknown goal_graph operation: ${String(operation)}`)
       const workspaceRoot = exec.agent === undefined
@@ -201,10 +216,13 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
       await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs, focusFiles: files })
       const result = await verifyGraph(validation.graph, index)
       const check = checkGraph(validation.graph)
-      return [
-        formatVerify(result),
-        check.ok ? 'Graph check: ok' : `Graph check issues:\n${check.issues.map(issue => `  - ${issue}`).join('\n')}`,
-      ].join('\n')
+      return {
+        text: [
+          formatVerify(result),
+          check.ok ? 'Graph check: ok' : `Graph check issues:\n${check.issues.map(issue => `  - ${issue}`).join('\n')}`,
+        ].join('\n'),
+        graph: validation.graph,
+      }
     },
   }
 }

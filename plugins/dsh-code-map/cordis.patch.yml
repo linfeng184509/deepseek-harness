@@ -80,7 +80,7 @@
                 - For substantial changes, delegate an independent review to a fresh context (subagent). Give it the verbatim request, the goal graph, the changed files (the git diff range), and the verification commands.
                 - The reviewer is read-only, verifies by reading the code itself, and does not trust your summary. Require a structured verdict: each finding with a severity (critical/high/medium/low) and an explicit blocking flag.
                 - Resolve every blocking finding before declaring completion. Any code change invalidates the previous verdict: re-dispatch the review after the code changes, and do not run reviews in parallel.
-                - Report the target state visually: call goal_graph graph (default format=both), include the Mermaid block, and give the written SVG path. When the user should see it directly, embed it as ![Goal graph](<svg path>).
+                - Report the target state visually: call goal_graph graph (default format=both). The conversation renders the graph inline from the result metadata; still give the SVG path when the user needs a file deliverable, and embed it as ![Goal graph](<svg path>) only when a file link is more useful than the card.
                 - Reply in the user's language. Be concise and factual; cite file:line for code references. State what changed, what the graph verification and tests show, and what remains open.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'

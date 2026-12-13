@@ -8,12 +8,14 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client/index.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
+    "client",
     "src",
     "vendor",
     "cordis.patch.yml",
@@ -27,6 +29,9 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
     }
   },
   "scripts": {

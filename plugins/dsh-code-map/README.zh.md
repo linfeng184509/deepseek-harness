@@ -56,7 +56,7 @@ description: "从 o143code code-map 子系统移植到 DeepSeek Harness 的 tree
 - `read`：读取已存图与依赖顺序。
 - `check`：闭合性（角色有载体、交互有方法、AC 全覆盖、建/删文件有任务、依赖无环）。
 - `plan`：按依赖排序的执行计划；删除排在最后并按反向依赖顺序。
-- `graph`：渲染目标图。`format=mermaid|svg|both`（默认 `both`）：`mermaid` 返回流程图文本；`svg` 写出可直接打开的 SVG 图并返回路径；`both` 两者都给。`path` 可指定工作区内的输出路径（默认写到 code-map 状态目录）。配色：建=绿、改=琥珀、删=红。
+- `graph`：渲染目标图。`format=mermaid|svg|both`（默认 `both`）：`mermaid` 返回流程图文本；`svg` 写出可直接打开的 SVG 图并返回路径；`both` 两者都给。`path` 可指定工作区内的输出路径（默认写到 code-map 状态目录）。配色：建=绿、改=琥珀、删=红。**对话内联渲染**：结果同时携带 `presentationMeta.graph`，客户端的 `goal_graph` 卡片会直接画出目标图（无需 Mermaid 运行时、无需打开文件）；`verify` 结果还会在卡片上显示 verified / mismatch / not_started。
 - `verify`：索引 + AST 校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾，如方法在不同载体下）。文件须已索引（`delete` 除外）、角色载体须是 class/interface、方法须在其载体下存在、删除目标须已从磁盘与索引消失、共享交互的角色之间须有调用路径。`write` 记录每个文件写入时是否已存在，故 `create` 标在已有文件上会判 mismatch。仅全部 ok 才 verified；verified 图 + 通过测试才是完成证据。
 
 **Code agent** 预设在此之上实现原 code agent 的闭环：需求澄清 → 写目标图并 check → 独立计划复审 → 计划模式呈现 → `goal_graph plan` → 按依赖顺序实现图节点 → `goal_graph verify` → 项目测试 → 独立复审 → `goal_graph graph` 可视化汇报。完成证据 = 目标图 verified + 测试通过。

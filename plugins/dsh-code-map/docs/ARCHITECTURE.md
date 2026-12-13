@@ -179,7 +179,7 @@ meta(key, value)
 - `project_map`（7 视图）：`map`、`layers`、`domain`、`list_files`、`runbook`、`testing_guide`、`projects`。
 - `change_effect`：`git status` + 受影响调用方。
 - `generate_tests`：分支驱动测试骨架。
-- `goal_graph`：`write`、`read`、`check`、`plan`、`graph`、`verify`。
+- `goal_graph`：`write`、`read`、`check`、`plan`、`graph`、`verify`；另有浏览器半边 `client/index.js` 把 `goal_graph` 结果内联画成目标图。
 
 工具注册在 Host 作用域，所有预设可见；工具描述本身承担使用时机说明，不额外注册系统提示段（DSH 不建议为新工具加 guidance）。
 
@@ -250,10 +250,10 @@ meta(key, value)
 
 在 Windows、Node v26.4.0 下：
 
-- `node --test --test-isolation=none "test/*.test.mjs"`：**66 项全部通过**（抽取、13 种语言解析、ignore、索引、增量、删除、歧义、trace、审计修复、树序列化/树-符号修复、派生缓存落盘、目标图三态校验、变更类型与执行计划、Mermaid 与 SVG 可视化、tsconfig 路径别名、项目/分层/领域、runbook、测试生成、包解析、符号 diff、fs 观察增量、flow、工具渲染、插件装配、配置错误）。
+- `node --test --test-isolation=none "test/*.test.mjs"`：**71 项全部通过**（抽取、13 种语言解析、ignore、索引、增量、删除、歧义、trace、审计修复、树序列化/树-符号修复、派生缓存落盘、目标图三态校验、变更类型与执行计划、Mermaid 与 SVG 可视化、客户端内联视图、tsconfig 路径别名、项目/分层/领域、runbook、测试生成、包解析、符号 diff、fs 观察增量、flow、工具渲染、插件装配、配置错误）。
 - `node scripts/smoke.mjs`：多语言夹具，符号、跨文件 callee、条件、trace、callers、metrics、control_flow、roles、持久化树、project map、flow 全部通过。
 - `node scripts/codemap-cli.mjs` 在真实包（`packages/lsp`，57 个文件）上：索引、metrics、control_flow、roles、project map、flow_domain、树一致性审计全部通过；外部包归因（`<global>`、`@deepseek-ai/schemastery`、`node:buffer`）与接口成员（types.ts 18 个 method/field）正常；二次索引 `parsed=0, unchanged=57`（增量与 `pending_resolution` 收口正确）。
-- 安装后由新会话中的子代理实际调用：`code_map metrics`、`control_flow`、`nouns`、`files_by_nouns`、`neighbors`、`project_map layers`、`change_effect`、`goal_graph write/check/verify` 全部通过。
+- 安装后由新会话中的子代理实际调用：`code_map metrics`、`control_flow`、`nouns`、`files_by_nouns`、`neighbors`、`project_map layers`、`change_effect`、`goal_graph write/check/verify` 全部通过；`goal_graph` 的浏览器半边在运行中的 Web 客户端注册为 `code-map-goal-graph`，占用 `tool.call.toolview` 的 `goal_graph` 键（`Slots.listSubTree` 实测 active），结果事件携带 `presentationMeta.graph`。
 
 ## 7.1 偏差审计轮（三份子审计 + 修复）
 

@@ -186,10 +186,10 @@ test('write captures a baseline so mislabelled create is a mismatch', async () =
     const graph = sampleGraph()
     graph.files[0].change = 'create'
     const written = await tool.execute({ operation: 'write', graph }, { agent, signal })
-    assert.match(written, /Goal graph written/)
+    assert.match(written.text, /Goal graph written/)
     const verified = await tool.execute({ operation: 'verify' }, { agent, signal })
-    assert.match(verified, /mismatch/)
-    assert.match(verified, /already existed when the graph was written/)
+    assert.match(verified.text, /mismatch/)
+    assert.match(verified.text, /already existed when the graph was written/)
   })
 })
 
@@ -222,10 +222,10 @@ test('goal_graph graph writes an SVG deliverable and rejects escaping the worksp
     await tool.execute({ operation: 'write', graph: sampleGraph() }, { agent, signal })
 
     const both = await tool.execute({ operation: 'graph' }, { agent, signal })
-    assert.match(both, /Goal graph visualization/)
-    assert.match(both, /```mermaid/)
-    assert.match(both, /\.svg/)
-    const defaultPath = both.match(/^SVG: (.+)$/m)?.[1]
+    assert.match(both.text, /Goal graph visualization/)
+    assert.match(both.text, /```mermaid/)
+    assert.match(both.text, /\.svg/)
+    const defaultPath = both.text.match(/^SVG: (.+)$/m)?.[1]
     assert.ok(defaultPath)
     assert.match(await readFile(defaultPath, 'utf8'), /^<svg /)
 
@@ -234,8 +234,8 @@ test('goal_graph graph writes an SVG deliverable and rejects escaping the worksp
       format: 'svg',
       path: 'docs/goal-graph.svg',
     }, { agent, signal })
-    assert.doesNotMatch(written, /```mermaid/)
-    const inside = written.match(/^SVG: (.+)$/m)?.[1]
+    assert.doesNotMatch(written.text, /```mermaid/)
+    const inside = written.text.match(/^SVG: (.+)$/m)?.[1]
     assert.ok(inside)
     assert.ok(inside.endsWith(join('docs', 'goal-graph.svg')))
     assert.match(await readFile(inside, 'utf8'), /subgraph|\<svg /)
@@ -256,26 +256,26 @@ test('goal_graph tool writes, reads, checks, and verifies', async () => {
     const signal = new AbortController().signal
     const agent = { id: 'session-test' }
     const written = await tool.execute({ operation: 'write', graph: sampleGraph() }, { agent, signal })
-    assert.match(written, /Goal graph written/)
-    assert.match(written, /Dependency order: F2 -> F1/)
+    assert.match(written.text, /Goal graph written/)
+    assert.match(written.text, /Dependency order: F2 -> F1/)
     const read = await tool.execute({ operation: 'read' }, { agent, signal })
-    assert.match(read, /Requirement: Greet a person/)
-    assert.match(read, /a\.ts \(modify\)/)
+    assert.match(read.text, /Requirement: Greet a person/)
+    assert.match(read.text, /a\.ts \(modify\)/)
     const checked = await tool.execute({ operation: 'check' }, { agent, signal })
-    assert.match(checked, /ok/)
+    assert.match(checked.text, /ok/)
     const plan = await tool.execute({ operation: 'plan' }, { agent, signal })
-    assert.match(plan, /Execution plan: 2 step\(s\)/)
-    assert.ok(plan.indexOf('b.ts') < plan.indexOf('a.ts'), plan)
+    assert.match(plan.text, /Execution plan: 2 step\(s\)/)
+    assert.ok(plan.text.indexOf('b.ts') < plan.text.indexOf('a.ts'), plan)
     const mermaid = await tool.execute({ operation: 'graph' }, { agent, signal })
-    assert.match(mermaid, /```mermaid\nflowchart LR/)
-    assert.match(mermaid, /subgraph roles/)
-    assert.match(mermaid, /subgraph files/)
-    assert.match(mermaid, /implements/)
+    assert.match(mermaid.text, /```mermaid\nflowchart LR/)
+    assert.match(mermaid.text, /subgraph roles/)
+    assert.match(mermaid.text, /subgraph files/)
+    assert.match(mermaid.text, /implements/)
     const verified = await tool.execute({ operation: 'verify' }, { agent, signal })
-    assert.match(verified, /Goal graph verify: verified/)
+    assert.match(verified.text, /Goal graph verify: verified/)
     const rejected = await tool.execute({ operation: 'write', graph: { version: 1 } }, { agent, signal })
-    assert.match(rejected, /Goal graph rejected/)
-    assert.match(rejected, /roles\[0\]|acs must be an array/)
+    assert.match(rejected.text, /Goal graph rejected/)
+    assert.match(rejected.text, /roles\[0\]|acs must be an array/)
   })
 })
 
