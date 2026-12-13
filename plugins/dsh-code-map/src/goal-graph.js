@@ -688,6 +688,17 @@ export class GoalGraphStore {
   }
 
   /**
+   * Path of one session's rendered graph image.
+   * @param {string} sessionId Session id.
+   * @param {string} [extension] File extension without a dot.
+   * @returns {string} Absolute path.
+   */
+  graphPathFor(sessionId, extension = 'svg') {
+    const directory = join(dirname(this.directory), 'graphs')
+    return join(directory, `${sessionId.replace(/[^A-Za-z0-9._-]/g, '_')}.${extension}`)
+  }
+
+  /**
    * Read one session's graph.
    * @param {string} sessionId Session id.
    * @returns {Promise<object | undefined>} Stored graph.

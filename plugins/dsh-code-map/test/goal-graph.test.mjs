@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { WorkspaceCodeMap } from '../src/service.js'
 import { parseSource } from '../src/treesitter.js'
 import { languageForPath } from '../src/languages.js'
 import { deserializeTree, encodeTreeBlob, decodeTreeBlob, serializeTree } from '../src/tree-serial.js'
+import { renderGraphSvg } from '../src/graph-svg.js'
 import {
   GoalGraphStore,
   checkGraph,
@@ -187,6 +190,60 @@ test('write captures a baseline so mislabelled create is a mismatch', async () =
     const verified = await tool.execute({ operation: 'verify' }, { agent, signal })
     assert.match(verified, /mismatch/)
     assert.match(verified, /already existed when the graph was written/)
+  })
+})
+
+test('renderGraphSvg draws nodes, change styling, edges, and escaped text', () => {
+  const graph = sampleGraph()
+  graph.files[0].change = 'create'
+  graph.files[1].change = 'delete'
+  graph.requirement = 'Greet a person & return <string>'
+  const svg = renderGraphSvg(graph)
+  assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)
+  assert.match(svg, /Greet a person &amp; return &lt;string&gt;/)
+  assert.match(svg, /role="img"/)
+  assert.match(svg, /#d7f5dd/) // create
+  assert.match(svg, /#ffd7d5/) // delete
+  assert.match(svg, /carrier/)
+  assert.match(svg, /declares/)
+  assert.match(svg, /implements/)
+  assert.match(svg, /depends on/)
+  assert.match(svg, /<\/svg>$/)
+})
+
+test('goal_graph graph writes an SVG deliverable and rejects escaping the workspace', async () => {
+  await withWorkspace(async (workspace, index) => {
+    await index.ensureIndexed()
+    const store = new GoalGraphStore(workspace.stateDir)
+    const ctx = { workingDirectory: { ensure: async () => workspace.root } }
+    const tool = createGoalGraphTool({ ctx, indexFor: () => index, store })
+    const signal = new AbortController().signal
+    const agent = { id: 'session-svg' }
+    await tool.execute({ operation: 'write', graph: sampleGraph() }, { agent, signal })
+
+    const both = await tool.execute({ operation: 'graph' }, { agent, signal })
+    assert.match(both, /Goal graph visualization/)
+    assert.match(both, /```mermaid/)
+    assert.match(both, /\.svg/)
+    const defaultPath = both.match(/^SVG: (.+)$/m)?.[1]
+    assert.ok(defaultPath)
+    assert.match(await readFile(defaultPath, 'utf8'), /^<svg /)
+
+    const written = await tool.execute({
+      operation: 'graph',
+      format: 'svg',
+      path: 'docs/goal-graph.svg',
+    }, { agent, signal })
+    assert.doesNotMatch(written, /```mermaid/)
+    const inside = written.match(/^SVG: (.+)$/m)?.[1]
+    assert.ok(inside)
+    assert.ok(inside.endsWith(join('docs', 'goal-graph.svg')))
+    assert.match(await readFile(inside, 'utf8'), /subgraph|\<svg /)
+
+    await assert.rejects(
+      tool.execute({ operation: 'graph', format: 'svg', path: '../outside.svg' }, { agent, signal }),
+      /must stay inside the workspace/,
+    )
   })
 })
 

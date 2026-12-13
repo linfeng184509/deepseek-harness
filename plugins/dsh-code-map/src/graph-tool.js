@@ -8,7 +8,10 @@
  * workspace.
  */
 
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, resolve } from 'node:path'
 import { workspaceRelative } from './service.js'
+import { renderGraphSvg } from './graph-svg.js'
 import {
   GoalGraphStore,
   checkGraph,
@@ -30,7 +33,7 @@ Operations:
 - read: show the stored graph and its task order.
 - check: validate closure: every role has a carrier, every interaction has a method, every AC is covered, every file change is scheduled by a task, and dependencies are acyclic.
 - plan: dependency-ordered execution plan. Files appear after everything they depend on; deletions are deferred to the end in reverse dependency order.
-- graph: render the graph as a Mermaid flowchart: roles -> carrier files -> methods -> interactions, plus file dependencies. Change type is shown and styled (create green, modify amber, delete red).
+- graph: render the graph. format=mermaid returns a Mermaid flowchart; format=svg writes a rendered diagram file and returns its path; format=both (default) does both. Roles point at carrier files, files at methods, methods at interactions, and files at dependencies; change type is styled (create green, modify amber, delete red). Pass path to write the SVG inside the workspace instead of the state directory.
 - verify: check the graph against the indexed code. Each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method exists under a different carrier). Files must be indexed unless marked for deletion, role carriers must be class/interface declarations, methods must exist under their carrier, deletion targets must be gone, and roles sharing an interaction must be connected by a call path. Only a fully ok graph verifies; a verified graph plus passing tests is the completion evidence.
 
 A role maps responsibility and interactions; a file carries roles and declares whether it is created, modified, or deleted; a method implements an interaction and states its input/output, which is where the interaction's data structure lands; a task names the files, methods, and ACs it completes in dependency order. Write the graph before editing production code, then implement it.
@@ -63,6 +66,15 @@ export const GOAL_GRAPH_PARAMETERS = {
       type: 'object',
       additionalProperties: true,
       description: 'Required for write. The complete target graph: { version: 1, requirement, acs, roles, interactions, files, methods, tasks }.',
+    },
+    format: {
+      type: 'string',
+      enum: ['mermaid', 'svg', 'both'],
+      description: 'For graph: mermaid, svg, or both (default both).',
+    },
+    path: {
+      type: 'string',
+      description: 'For graph: optional workspace-relative SVG output path. Defaults to the code-map state directory.',
     },
   },
   required: ['operation'],
@@ -141,7 +153,44 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
         if (plan === undefined) return 'Cannot build a plan: file dependencies contain a cycle.'
         return formatExecutionPlan(plan)
       }
-      if (operation === 'graph') return '```mermaid\n' + formatGraphMermaid(validation.graph) + '\n```'
+      if (operation === 'graph') {
+        const format = ['mermaid', 'svg', 'both'].includes(args.format) ? args.format : 'both'
+        const mermaid = format === 'svg' ? undefined : formatGraphMermaid(validation.graph)
+        let svgPath
+        if (format !== 'mermaid') {
+          const svg = renderGraphSvg(validation.graph)
+          if (typeof args.path === 'string' && args.path !== '') {
+            const workspaceRoot = exec.agent === undefined
+              ? undefined
+              : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
+            if (workspaceRoot === undefined) {
+              throw new Error('goal_graph graph with a path requires a session workspace directory')
+            }
+            const relativePath = workspaceRelative(workspaceRoot, args.path)
+            if (relativePath === '' || relativePath === '..' || relativePath.startsWith('../') || isAbsolute(relativePath)) {
+              throw new Error(`goal_graph graph path must stay inside the workspace; received ${args.path}`)
+            }
+            svgPath = resolve(workspaceRoot, relativePath)
+          } else {
+            svgPath = store.graphPathFor(sessionId, 'svg')
+          }
+          await mkdir(dirname(svgPath), { recursive: true })
+          await writeFile(svgPath, svg, 'utf8')
+        }
+        const counts = [
+          `${(validation.graph.roles ?? []).length} roles`,
+          `${(validation.graph.files ?? []).length} files`,
+          `${(validation.graph.methods ?? []).length} methods`,
+          `${(validation.graph.interactions ?? []).length} interactions`,
+        ].join(', ')
+        const output = [`Goal graph visualization: ${counts}`]
+        if (svgPath !== undefined) {
+          output.push(`SVG: ${svgPath}`)
+          output.push(`![Goal graph](<${svgPath}>)`)
+        }
+        if (mermaid !== undefined) output.push('', '```mermaid', mermaid, '```')
+        return output.join('\n')
+      }
       if (operation !== 'verify') throw new Error(`Unknown goal_graph operation: ${String(operation)}`)
       const workspaceRoot = exec.agent === undefined
         ? undefined

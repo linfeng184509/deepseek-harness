@@ -223,7 +223,7 @@ meta(key, value)
 ## 5. 有意的差异
 
 1. **工具分组**：15 项能力收敛为 5 个模型工具（`code_map`、`project_map`、`change_effect`、`generate_tests`、`goal_graph`），能力不缺失，只合并 schema 以控制上下文成本。
-2. **目标图取代 spec/plan graph**：原文用 `spec_write`/`plan_write`/`plan_check`/`plan_verify` 管理图；这里用 `goal_graph` 一份 JSON 图，操作 `write`/`read`/`check`/`plan`/`graph`/`verify`。图把需求落成目标态：角色→载体（class/interface）、交互→方法（连同输入/输出承载交互数据结构）、文件→`create`/`modify`/`delete` + 依赖、任务→文件/方法/AC。`plan` 按依赖排序（删除最后、反向依赖）；`graph` 渲染 Mermaid（角色→文件→方法→交互 + 依赖，建/改/删配色）；`verify` 对 AST 符号与索引校验文件已建/已改/已删、载体 kind、方法归属、交互调用路径。`write` 同时记录每个文件当时是否已存在（`baseline.files`），因此 `verify` 能识别「标成 create 但本来就有」这类错误。差异是图结构更聚焦，没有原图的 C1–C10 闭包体系。工具描述内嵌完整最小示例；写入失败逐条报 JSON 路径与期望形状，并归一常见字段名误写（真实会话中模型曾连续 7 次猜错 carrier/implements/fileIds 字段）。
+2. **目标图取代 spec/plan graph**：原文用 `spec_write`/`plan_write`/`plan_check`/`plan_verify` 管理图；这里用 `goal_graph` 一份 JSON 图，操作 `write`/`read`/`check`/`plan`/`graph`/`verify`。图把需求落成目标态：角色→载体（class/interface）、交互→方法（连同输入/输出承载交互数据结构）、文件→`create`/`modify`/`delete` + 依赖、任务→文件/方法/AC。`plan` 按依赖排序（删除最后、反向依赖）；`graph` 渲染目标图（Mermaid 文本，或由 `graph-svg.js` 生成不依赖浏览器的 SVG 文件；角色→文件→方法→交互 + 依赖，建/改/删配色）；`verify` 对 AST 符号与索引校验文件已建/已改/已删、载体 kind、方法归属、交互调用路径。`write` 同时记录每个文件当时是否已存在（`baseline.files`），因此 `verify` 能识别「标成 create 但本来就有」这类错误。差异是图结构更聚焦，没有原图的 C1–C10 闭包体系。工具描述内嵌完整最小示例；写入失败逐条报 JSON 路径与期望形状，并归一常见字段名误写（真实会话中模型曾连续 7 次猜错 carrier/implements/fileIds 字段）。
 3. **增量重算**：部分索引只重算变化文件的边，完整扫描或删除时全量重算；比原文四阶段定向修复简单，代价是新增/删除同名符号可能让旧边短暂过期，直到下一次完整重算。
 4. **预算与后台**：原文按全库/单文件门控；这里增加前台查询预算、focus 优先与后台切片，换取大仓库下的可用性；`fs/observed` 驱动去抖增量重索引。
 5. **控制流**：移植 CFG 轮廓、调用点、返回/抛出、常量条件/解析错误诊断与指标；未移植污点与 def-use 数据流。
@@ -250,7 +250,7 @@ meta(key, value)
 
 在 Windows、Node v26.4.0 下：
 
-- `node --test --test-isolation=none "test/*.test.mjs"`：**64 项全部通过**（抽取、13 种语言解析、ignore、索引、增量、删除、歧义、trace、审计修复、树序列化/树-符号修复、派生缓存落盘、目标图三态校验、变更类型与执行计划、Mermaid 可视化、tsconfig 路径别名、项目/分层/领域、runbook、测试生成、包解析、符号 diff、fs 观察增量、flow、工具渲染、插件装配、配置错误）。
+- `node --test --test-isolation=none "test/*.test.mjs"`：**66 项全部通过**（抽取、13 种语言解析、ignore、索引、增量、删除、歧义、trace、审计修复、树序列化/树-符号修复、派生缓存落盘、目标图三态校验、变更类型与执行计划、Mermaid 与 SVG 可视化、tsconfig 路径别名、项目/分层/领域、runbook、测试生成、包解析、符号 diff、fs 观察增量、flow、工具渲染、插件装配、配置错误）。
 - `node scripts/smoke.mjs`：多语言夹具，符号、跨文件 callee、条件、trace、callers、metrics、control_flow、roles、持久化树、project map、flow 全部通过。
 - `node scripts/codemap-cli.mjs` 在真实包（`packages/lsp`，57 个文件）上：索引、metrics、control_flow、roles、project map、flow_domain、树一致性审计全部通过；外部包归因（`<global>`、`@deepseek-ai/schemastery`、`node:buffer`）与接口成员（types.ts 18 个 method/field）正常；二次索引 `parsed=0, unchanged=57`（增量与 `pending_resolution` 收口正确）。
 - 安装后由新会话中的子代理实际调用：`code_map metrics`、`control_flow`、`nouns`、`files_by_nouns`、`neighbors`、`project_map layers`、`change_effect`、`goal_graph write/check/verify` 全部通过。
