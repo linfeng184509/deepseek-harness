@@ -48,7 +48,7 @@ test('test cases come from the control-flow report', async () => {
     assert.match(output, /Control flow: \d+ blocks, \d+ edges, 4 branch case\(s\)/)
     assert.match(output, /decision b2 L2: if \(!name\) -> take the true branch/)
     assert.match(output, /decision b2 L2: if \(!name\) -> take the false branch/)
-    assert.match(output, /loop b\d+ L6: loop index < name\.length -> enter the loop body/)
+    assert.match(output, /loop b\d+ L6: loop \(index < name\.length\) -> enter the loop body/)
     assert.match(output, /throw path at L3/)
     assert.match(output, /expect\(\(\) => greet\(name\)\)\.toThrow\(\)/)
     assert.match(output, /cyclomatic=/)
@@ -79,7 +79,7 @@ test('boundary adds comparison boundaries and empty/zero inputs', async () => {
   try {
     const output = await tool.execute({ file_path: 'a.ts', symbol_name: 'greet', coverage_goal: 'boundary' }, { agent: { id: 's' }, signal })
     assert.match(output, /boundary b2 L2: if \(!name\)/)
-    assert.match(output, /boundary b\d+ L6: loop index < name\.length/)
+    assert.match(output, /boundary b\d+ L6: loop \(index < name\.length\)/)
     assert.match(output, /empty input/)
     assert.match(output, /zero or missing input/)
   } finally {

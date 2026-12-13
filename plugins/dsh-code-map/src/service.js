@@ -704,11 +704,12 @@ export class WorkspaceCodeMap {
     const tree = this.loadTree(file)
     if (tree === undefined) return { file, metrics: [], errors: [this.missingTreeReason(file)] }
     const metrics = []
+    const languageId = languageForPath(file)?.id
     for (const symbol of symbols) {
       if (symbol.kind !== 'function' && symbol.kind !== 'method') continue
       const declaration = findDeclaration(tree.root, symbol)
       if (declaration === undefined) continue
-      metrics.push(metricsFor(declaration, symbol))
+      metrics.push(metricsFor(declaration, symbol, languageId))
     }
     return { file, metrics, errors: [] }
   }
@@ -728,13 +729,23 @@ export class WorkspaceCodeMap {
     if (matches.length === 0) return { status: 'not_found', candidates: [] }
     if (matches.length > 1) return { status: 'ambiguous', candidates: this.candidates(matches) }
     const symbol = matches[0]
-    const tree = this.loadTree(file)
+    let tree
+    try {
+      tree = this.loadTree(file)
+    } catch (error) {
+      return { status: 'unavailable', reason: `stored syntax tree could not be decoded: ${String(error)}` }
+    }
     if (tree === undefined) return { status: 'unavailable', reason: this.missingTreeReason(file) }
     const declaration = findDeclaration(tree.root, symbol)
     if (declaration === undefined) return { status: 'unavailable', reason: 'declaration node not found in the stored tree' }
+    const report = controlFlowFor(declaration, symbol, { hasError: tree.hasError, language: languageForPath(file)?.id })
+    if (report.hasBody === false) {
+      return { status: 'unavailable', reason: `"${symbol.name}" has no body to analyze (interface or abstract declaration)` }
+    }
     return {
       status: 'ok',
-      report: controlFlowFor(declaration, symbol, { hasError: tree.hasError, language: languageForPath(file)?.id }),
+      report,
+      matchedBySubstring: symbol.name.toLowerCase() !== name.toLowerCase(),
     }
   }
 
@@ -784,7 +795,7 @@ export class WorkspaceCodeMap {
           skipped.push(`${file}: declaration node for ${symbol.name} not found`)
           continue
         }
-        const facts = declarationFacts(declaration)
+        const facts = declarationFacts(declaration, languageForPath(file)?.id)
         const incoming = incomingEdges(db, symbol.id).length
         const declarationLine = lines[symbol.range.start.line] ?? ''
         const exported = /export\s+(default\s+)?(async\s+)?(function\*?|class|const|let|var)\s+/.test(declarationLine)

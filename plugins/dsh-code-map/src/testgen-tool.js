@@ -256,6 +256,7 @@ export function createGenerateTestsTool({ ctx, indexFor }) {
       const omitted = allCases.length - cases.length
       return [
         `Generated ${cases.length}${omitted > 0 ? ` of ${allCases.length}` : ''} test case(s) for '${report.symbol.name}'`,
+        ...(result.matchedBySubstring === true ? [`Note: matched "${report.symbol.name}" by substring, not an exact symbol name.`] : []),
         `Coverage goal: ${goal}`,
         `Framework: ${framework}`,
         `Parameters: ${params.length === 0 ? 'none' : params.join(', ')}`,

@@ -14,7 +14,7 @@
 | `flow` | 文件或目录的 Mermaid 流程图。 |
 | `callers` | 入边调用方，支持 `offset`/`limit` 分页。 |
 | `metrics` | 行数、参数数、圈复杂度、嵌套深度。 |
-| `control_flow` | 块/边控制流报告：调用点、返回、抛出、常量条件/解析错误诊断。 |
+| `control_flow` | 语句级控制流报告：if/循环/switch（match/when/case）块、break/continue 目标、try/catch、调用点、返回、抛出、常量条件/解析错误诊断。 |
 | `roles` | 角色、职责、交互、入口点。 |
 | `flow_domain` | 业务域关键字 → 调用图连通分量的 Mermaid 子流程。 |
 | `find` | 名字子串查找符号（可限定文件/carrier）。 |
@@ -90,6 +90,6 @@
 - 只索引模块级变量/常量；函数内局部变量不入符号表。命名包导入建包外部边（`package@version`），无法归属的裸调用记为 `<global>`；仅当工作区有可识别清单时才按声明过滤。
 - 支持 `.o143code/domains.json` 覆盖领域/系统目录；`watchFs` 开启时，DSH 的 `fs/observed` 会触发去抖的增量重索引。
 - 测试/fixture 默认只索引符号、跳过调用边（`indexTestCalls: false`）。
-- 控制流为结构化块/边轮廓，不含完整污点/def-use 数据流；领域摘要不调用 LLM。
+- 控制流是语句级块/边轮廓：覆盖 if、循环、switch/match/when/case、break/continue 目标与 try/catch；不含表达式级分支（三元/`&&`/`||`）、switch fallthrough 与完整污点/def-use 数据流。无 body 的声明返回 unavailable。领域摘要不调用 LLM。
 - 持久化语法树使状态库变大（DSH 仓库约 515MB），可用 `persistTrees: false` 或 `excludes` 收窄。
 - 索引直接读文件系统，不经过 DSH 文件服务；只读工作区、只写状态目录。

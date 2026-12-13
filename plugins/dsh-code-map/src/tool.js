@@ -364,7 +364,10 @@ async function runOperation(index, operation, args, workspaceRoot) {
       if (result.status === 'not_indexed') return `File is not indexed: ${result.reason}`
       if (result.status === 'unavailable') return `Control flow unavailable: ${result.reason}`
       if (args.format === 'json') return JSON.stringify(result.report, null, 2)
-      return formatControlFlow(result.report)
+      const text = formatControlFlow(result.report)
+      return result.matchedBySubstring === true
+        ? `Note: matched "${result.report.symbol.name}" by substring, not an exact symbol name.\n${text}`
+        : text
     }
     case 'roles': {
       const files = Array.isArray(args.files) && args.files.length > 0
@@ -521,22 +524,28 @@ function formatCallers(result) {
  * @returns {string} Text form.
  */
 function formatControlFlow(report) {
+  const blocks = report.blocks.slice(0, 80)
+  const edges = report.edges.slice(0, 120)
+  const calls = report.calls.slice(0, 60)
   const lines = [
     `Symbol: ${report.symbol.name} (${report.symbol.kind}) in ${report.symbol.file}:${report.symbol.line}-${report.symbol.endLine}`,
     `Parameters: ${report.parameters.length === 0 ? 'none' : report.parameters.join(', ')}`,
     `Control flow: ${report.blocks.length} block(s), ${report.edges.length} edge(s)`,
   ]
-  for (const block of report.blocks.slice(0, 80)) {
+  for (const block of blocks) {
     lines.push(`  ${block.id} [${block.kind}] L${block.line} ${block.label === block.kind ? '' : block.label}`.trimEnd())
   }
-  for (const edge of report.edges.slice(0, 120)) {
+  if (report.blocks.length > blocks.length) lines.push(`  … ${report.blocks.length - blocks.length} more block(s) not shown`)
+  for (const edge of edges) {
     lines.push(`  ${edge.from} -> ${edge.to} [${edge.label ?? 'always'}]`)
   }
+  if (report.edges.length > edges.length) lines.push(`  … ${report.edges.length - edges.length} more edge(s) not shown`)
   lines.push(`Calls: ${report.calls.length}`)
-  for (const call of report.calls.slice(0, 60)) {
+  for (const call of calls) {
     const condition = call.condition === undefined ? '' : ` [${call.condition}]`
     lines.push(`  ${call.name} @ L${call.line} (${call.args} arg(s))${condition}`)
   }
+  if (report.calls.length > calls.length) lines.push(`  … ${report.calls.length - calls.length} more call(s) not shown`)
   lines.push(`Returns: ${report.returns.length}${report.returns.length > 0 ? ` at L${report.returns.join(', L')}` : ''}`)
   lines.push(`Throws: ${report.throws.length}${report.throws.length > 0 ? ` at L${report.throws.join(', L')}` : ''}`)
   lines.push(`Metrics: cyclomatic=${report.metrics.cyclomaticComplexity}, nesting=${report.metrics.nestingDepth}, lines=${report.metrics.lineCount}, params=${report.metrics.parameterCount}`)

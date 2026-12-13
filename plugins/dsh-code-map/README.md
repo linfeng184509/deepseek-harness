@@ -22,7 +22,7 @@ One read-only tool over a per-workspace SQLite index and its persisted trees:
 | `flow` | Mermaid flowchart for a file or directory. |
 | `callers` | Incoming calls with offset/limit pagination. |
 | `metrics` | Line count, parameters, cyclomatic complexity, nesting depth. |
-| `control_flow` | Block/edge control-flow report with calls, returns, throws, diagnostics. |
+| `control_flow` | Statement-level control-flow report: if/loop/switch (match/when/case) blocks, break/continue targets, try/catch, calls, returns, throws, diagnostics. |
 | `roles` | Roles, responsibilities, interactions, entry points. |
 | `flow_domain` | Business-domain keyword to call-graph components rendered as Mermaid. |
 | `find` | Symbols by name substring and optional file/carrier. |
@@ -129,7 +129,7 @@ TypeScript, TSX, JavaScript/JSX, Python, Go, Rust, Java, Kotlin, C, C++, Ruby, P
 - Only module-level variables and constants enter the symbol table; locals are skipped because they dominate large repositories without helping navigation.
 - Named-package imports become package external edges (resolved versions annotate the symbol as `package@version`); unattributable bare calls are recorded as `<global>`. Edges are filtered by declaration only when the workspace has a recognized manifest (package.json/pyproject/go.mod/Cargo.toml/pom/gradle); without one, all external edges are kept.
 - Test/fixture call edges are skipped by default (`indexTestCalls: false`) because they dominate volume; their symbols remain indexed.
-- Control flow is a structured block/edge outline; it does not include the reference implementation's full taint/def-use data flow.
+- Control flow is a statement-level block/edge outline: it covers ifs, loops, switch/match/when arms, and try/catch, but not expression-level branches (ternary, `&&`, `||`) or switch fallthrough, and it does not include the reference implementation's full taint/def-use data flow. A declaration without a body reports `unavailable` instead of an empty graph.
 - Domain/layer classification is a deterministic path heuristic; `get_domain_summary` in the reference used an LLM, this port does not.
 - Persisted trees and the call graph make the state database much larger than symbols alone; narrow discovery with `excludes` on very large repositories.
 

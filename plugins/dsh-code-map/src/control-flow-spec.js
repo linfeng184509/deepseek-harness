@@ -1,0 +1,202 @@
+/**
+ * Declarative grammar descriptors for the control-flow walk.
+ *
+ * The walker in `control-flow.js` is language-agnostic: it consumes these
+ * node-role descriptors and never inspects a language id. Adding a grammar
+ * means adding or overriding a descriptor entry here; the engine stays as is.
+ */
+
+/** Roles shared by the TypeScript-family grammars; every other entry overrides. */
+export const DEFAULT_CONTROL_FLOW = Object.freeze({
+  if: ['if_statement', 'if_expression', 'if', 'elsif', 'elif_clause', 'unless', 'if_modifier', 'unless_modifier'],
+  loop: [
+    'for_statement',
+    'for_expression',
+    'for_in_statement',
+    'for_range_loop',
+    'while_statement',
+    'while_expression',
+    'while',
+    'until',
+    'do_statement',
+    'do_while_statement',
+    'loop_expression',
+    'foreach_statement',
+    'enhanced_for_statement',
+  ],
+  switch: ['switch_statement', 'switch_expression', 'match_expression', 'when_expression', 'case'],
+  return: ['return_statement', 'return_expression', 'return'],
+  throw: ['throw_statement', 'throw_expression', 'raise_statement'],
+  break: ['break_statement', 'break_expression', 'break'],
+  continue: ['continue_statement', 'continue_expression', 'next'],
+  try: ['try_statement', 'try'],
+  catch: ['catch_clause', 'except_clause', 'catch'],
+  finally: ['finally_clause', 'finally'],
+  terminatorText: true,
+  containers: [
+    'statement_list',
+    'block',
+    'statement_block',
+    'compound_statement',
+    'declaration_list',
+    'body_statement',
+    'function_body',
+    'statements',
+    'control_structure_body',
+    'then',
+    'do',
+    'do_group',
+    'script_block',
+    'script_block_body',
+    'expression_statement',
+    'else_clause',
+    'else',
+  ],
+  bodyFields: ['body', 'consequence', 'function_body'],
+  bodyTypes: [
+    'block',
+    'statement_block',
+    'compound_statement',
+    'function_body',
+    'body_statement',
+    'script_block',
+    'script_block_body',
+    'statements',
+    'control_structure_body',
+    'declaration_list',
+  ],
+  conditionFields: ['condition', 'value', 'subject'],
+  conditionTypes: ['when_subject', 'switch_condition', 'while_condition', 'condition_clause', 'parenthesized_expression'],
+  consequenceFields: ['consequence', 'body'],
+  alternativeFields: ['alternative'],
+  elseTypes: ['else_clause', 'else'],
+  consequenceIndex: null,
+  alternativeIndex: null,
+  ifBetweenElse: false,
+  switchContainers: ['switch_body', 'switch_block', 'match_block', 'switch_clauses', 'compound_statement', 'block'],
+  armTypes: [
+    'switch_case',
+    'switch_default',
+    'switch_block_statement_group',
+    'switch_rule',
+    'case_statement',
+    'default_statement',
+    'expression_case',
+    'default_case',
+    'match_arm',
+    'when_entry',
+    'when',
+    'case_item',
+    'switch_clause',
+    'case_clause',
+  ],
+  defaultArmTypes: ['switch_default', 'default_case', 'default_statement'],
+  armLabelFields: ['value'],
+  armLabelTypes: ['switch_label', 'when_condition', 'pattern', 'match_pattern', 'case_pattern', 'switch_clause_condition'],
+  armFirstChildIsLabel: false,
+  armDefaultWhenMissingLabel: false,
+  chainedArms: false,
+  subjectFields: ['value', 'condition', 'subject'],
+  subjectTypes: ['when_subject', 'switch_condition', 'while_condition'],
+})
+
+/** @type {Record<string, object>} Per-grammar overrides. */
+const OVERRIDES = {
+  typescript: {},
+  tsx: {},
+  javascript: {},
+  python: {
+    switch: ['match_statement'],
+    armTypes: ['case_clause'],
+    armLabelTypes: ['case_pattern'],
+    chainedArms: true,
+    armDefaultWhenMissingLabel: true,
+  },
+  go: {
+    switch: ['expression_switch_statement', 'type_switch_statement'],
+    armTypes: ['expression_case', 'default_case', 'communication_case', 'type_case'],
+    armFirstChildIsLabel: true,
+  },
+  rust: {
+    switch: ['match_expression'],
+    armTypes: ['match_arm'],
+    armLabelTypes: ['match_pattern'],
+  },
+  java: {
+    switch: ['switch_expression', 'switch_statement'],
+    armTypes: ['switch_block_statement_group', 'switch_rule'],
+    armLabelTypes: ['switch_label'],
+  },
+  kotlin: {
+    bodyTypes: ['function_body', 'control_structure_body', 'statements', 'block'],
+    consequenceIndex: 1,
+    alternativeIndex: 2,
+    switch: ['when_expression'],
+    armTypes: ['when_entry'],
+    armLabelTypes: ['when_condition'],
+    armDefaultWhenMissingLabel: true,
+    subjectTypes: ['when_subject'],
+  },
+  c: {
+    armTypes: ['case_statement'],
+    armLabelFields: ['value'],
+  },
+  cpp: {
+    armTypes: ['case_statement'],
+    armLabelFields: ['value'],
+    conditionTypes: ['condition_clause', 'parenthesized_expression'],
+  },
+  ruby: {
+    if: ['if', 'elsif', 'unless', 'if_modifier', 'unless_modifier'],
+    loop: ['while', 'until', 'for'],
+    switch: ['case'],
+    return: ['return'],
+    break: ['break'],
+    continue: ['next'],
+    containers: ['body_statement', 'then', 'do', 'block', 'begin', 'else'],
+    bodyTypes: ['body_statement', 'block', 'then', 'do'],
+    bodyFields: ['body'],
+    armTypes: ['when', 'else'],
+    armLabelTypes: ['pattern'],
+    armDefaultWhenMissingLabel: false,
+    defaultArmTypes: ['else'],
+  },
+  php: {
+    armTypes: ['case_statement', 'default_statement'],
+    armLabelFields: ['value'],
+  },
+  bash: {
+    if: ['if_statement'],
+    loop: ['for_statement', 'while_statement'],
+    switch: ['case_statement'],
+    armTypes: ['case_item'],
+    armLabelFields: ['value'],
+    ifBetweenElse: true,
+    bodyTypes: ['compound_statement', 'do_group', 'block'],
+    conditionTypes: ['test_command', 'command'],
+  },
+  powershell: {
+    if: ['if_statement'],
+    loop: ['foreach_statement', 'for_statement', 'while_statement'],
+    switch: ['switch_statement'],
+    bodyTypes: ['script_block', 'script_block_body', 'statement_block', 'statement_list'],
+    bodyFields: ['body'],
+    consequenceIndex: 1,
+    alternativeIndex: null,
+    conditionTypes: ['while_condition', 'switch_condition', 'pipeline'],
+    switchContainers: ['switch_body', 'switch_clauses'],
+    armTypes: ['switch_clause'],
+    armLabelTypes: ['switch_clause_condition'],
+    armDefaultWhenMissingLabel: true,
+    subjectTypes: ['switch_condition'],
+  },
+}
+
+/**
+ * Build the control-flow descriptor for one language id.
+ * @param {string} languageId Stable language id.
+ * @returns {object} Frozen descriptor consumed by the walker.
+ */
+export function controlFlowSpec(languageId) {
+  return Object.freeze({ ...DEFAULT_CONTROL_FLOW, ...(OVERRIDES[languageId] ?? {}) })
+}

@@ -29,7 +29,7 @@ const ID_PREFIX = 'sym'
 const MAX_DEPTH = 1000
 const MAX_SYMBOLS_PER_FILE = 5_000
 const MAX_CALLS_PER_FILE = 20_000
-const NAME_NODE_TYPES = new Set(['identifier', 'type_identifier', 'field_identifier', 'property_identifier'])
+const NAME_NODE_TYPES = new Set(['identifier', 'type_identifier', 'field_identifier', 'property_identifier', 'simple_identifier', 'function_name'])
 const MODIFIERS = new Set(['public', 'private', 'protected', 'abstract', 'static', 'readonly', 'override', 'async', 'final'])
 const TS_PARAM_TYPES = new Set(['required_parameter', 'optional_parameter'])
 
@@ -106,6 +106,8 @@ function getSymbolName(node) {
   if (named !== null) return named.text
   const identifier = node.childForFieldName('identifier')
   if (identifier !== null) return identifier.text
+  const functionName = node.childForFieldName('function_name')
+  if (functionName !== null) return functionName.text
   for (const child of children(node)) {
     if (child.type === 'identifier') return child.text
   }

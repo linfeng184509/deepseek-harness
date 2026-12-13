@@ -72,7 +72,9 @@ plugins/dsh-code-map/
     treesitter.js       # vendored web-tree-sitter 运行时与 grammar 加载
     tree-serial.js      # 语法树序列化/反序列化（gzip），提供 TreeNode 门面
     extract.js          # AST → 符号 / 原始调用点 / import / 继承
-    ast-analysis.js     # 指标、控制流、调用点、返回/抛出、诊断
+    ast-analysis.js     # 声明定位、指标/角色事实的薄封装
+    control-flow.js     # 语言无关的控制流遍历（块/边/调用/诊断）
+    control-flow-spec.js# 各语法的节点角色描述（控制流扩展点）
     nouns.js            # 标识符/注释/字符串 → 名词索引
     resolver.js         # 跨文件边解析
     package-resolver.js # 声明包与版本解析（npm/python/go/cargo/maven/gradle）
@@ -163,7 +165,7 @@ meta(key, value)
 - `trace(source, target, file, carrier, maxDepth=10, edgeKinds)`：多源 BFS，只走内部边，目标名全库查询上限 50，超出给 `truncatedTargets` 提示。
 - `callers(name, file, carrier, {offset, limit})`：反向边 + 分页，返回 total 与继续提示。
 - `metrics(file)`：从持久化树逐函数计算行数、参数数、圈复杂度（1 + 分支 + `&&`/`||`）、嵌套深度。
-- `controlFlow(name, file, carrier)`：从持久化树构建 entry/exit、condition/loop/switch 分支块、edge 标签、调用点（含条件与参数数）、返回/抛出、常量条件与解析错误诊断。
+- `controlFlow(name, file, carrier)`：从持久化树构建 entry/exit；if/循环/switch（match/when/case）分支块与边；`break`/`continue` 解析到最近的循环 join/header，`return`/`throw` 到 exit；try/catch 的 handler 分支；调用点（去重，含条件与参数数）、返回/抛出、常量条件/解析错误/不可达/无 body 诊断。遍历器不认识语言 id，只消费 `control-flow-spec.js` 的节点角色描述；新增语言只需加一份描述数据。
 - `roles({file, depth})`：角色（class/interface/function/method）、职责（publicApi/entry/副作用/决策/返回/抛出）、成员数、交互边、入口点；旁路文件在 skipped 中报告。
 - `flow(path, {format, direction})` 与 `flowDomain(keyword, {direction})`：直接解析源码的 Mermaid；域模式按调用图连通分量生成多个子流程。
 - `neighbors(name, file, carrier)`：项目内出边；`nouns(file)` / `findFilesByNouns(nouns)`：名词倒排；`chunk(file)`：符号级源码分块；`tour`/`summary`/`stats`/`context`/`find`/`impact` 对应原服务同名视图。
@@ -200,7 +202,7 @@ meta(key, value)
 | `tree-cache.ts` | — | 未移植：web-tree-sitter 0.26.9 的 `tree.edit` 增量解析在「大段替换 + 编辑点之前存在非 ASCII 文本」时会产生节点位置漂移（偏移量字节恒等校验仍通过），实测复现；移植版改为内容 hash 相同即跳过、不同则整棵重解析（约 1ms/文件），以正确性换少量性能 |
 | `tree-serial.ts` | `src/tree-serial.js` | 移植序列化/反序列化；gzip 存储、TreeNode 门面 |
 | `mapper.ts` | `src/extract.js` | 符号/调用/import/继承抽取；多语言 callee 扩展 |
-| `cfg.ts`、`call-graph.ts`、`data-flow.ts` | `src/ast-analysis.js` | 移植 CFG 轮廓、调用点、指标与诊断；污点/def-use 仅保留接口位 |
+| `cfg.ts`、`call-graph.ts`、`data-flow.ts` | `src/control-flow.js` + `src/control-flow-spec.js` | 语言无关的块/边轮廓、调用点、指标与诊断；污点/def-use 仅保留接口位 |
 | `cross-file.ts` | `src/resolver.js` | 名称解析与外部符号；四阶段重算简化为增量/全量两挡 |
 | `cache.ts`、`db-store.ts` | `src/store.js` | node:sqlite；表结构与差分写入简化 |
 | `scan.ts` | `src/service.js` | 发现/增量/预算/focus；去掉 watcher 与后台重索引队列 |
@@ -225,7 +227,7 @@ meta(key, value)
 2. **目标图取代 spec/plan graph**：原文用 `spec_write`/`plan_write`/`plan_check`/`plan_verify` 管理图；这里用 `goal_graph` 一份 JSON 图，操作 `write`/`read`/`check`/`plan`/`graph`/`verify`。图把需求落成目标态：角色→载体（class/interface）、交互→方法（连同输入/输出承载交互数据结构）、文件→`create`/`modify`/`delete` + 依赖、任务→文件/方法/AC。`plan` 按依赖排序（删除最后、反向依赖）；`graph` 渲染目标图（Mermaid 文本，或由 `graph-svg.js` 生成不依赖浏览器的 SVG 文件；角色→文件→方法→交互 + 依赖，建/改/删配色）；`verify` 对 AST 符号与索引校验文件已建/已改/已删、载体 kind、方法归属、交互调用路径。`write` 同时记录每个文件当时是否已存在（`baseline.files`），因此 `verify` 能识别「标成 create 但本来就有」这类错误。差异是图结构更聚焦，没有原图的 C1–C10 闭包体系。工具描述内嵌完整最小示例；写入失败逐条报 JSON 路径与期望形状，并归一常见字段名误写（真实会话中模型曾连续 7 次猜错 carrier/implements/fileIds 字段）。
 3. **增量重算**：符号按 id 差分写入，内容变化（符号集合不变）只重算该文件的出边，入边因符号未被删除而保留；新增/删除符号或删除文件时全量重算。比原文四阶段定向修复简单，且在符号集合变化时没有旧边残留。
 4. **预算与后台**：原文按全库/单文件门控；这里增加前台查询预算、focus 优先与后台切片，换取大仓库下的可用性；`fs/observed` 驱动去抖增量重索引。预算只覆盖解析循环，跨文件解析仍同步执行（见 §8）。
-5. **控制流**：移植 CFG 轮廓、调用点、返回/抛出、常量条件/解析错误诊断与指标；未移植污点与 def-use 数据流。
+5. **控制流**：语言无关的 AST 语句级遍历 + 每语法的节点角色描述；覆盖 if/循环/switch 系列/break/continue/try-catch、调用点去重、返回/抛出、常量条件/解析错误/不可达/无 body 诊断与指标；未移植污点与 def-use 数据流。
 6. **flow/flow_domain**：原文 SCM 查询 + 控制流派生；这里直接 AST 遍历，输出 subgraph + 分支/循环/调用/终止节点，域模式按调用图连通分量分组。没有原文的副作用/警告节点。
 7. **外部包**：命名包导入建包外部边，版本以 `package@version` 标注；无法归属的裸调用恢复原版的 `<global>` 归因。仅当工作区存在可识别清单（package.json/pyproject/go.mod/Cargo.toml/pom/gradle）时才按 `declared()` 过滤；无清单时保留全部外部边（与原版「无 resolver 即保留」一致）。
 8. **符号范围**：只索引模块级变量/常量，函数内局部变量跳过；函数值声明只保留函数符号。原文索引全部局部变量，在大型仓库中产生大量噪声。
@@ -283,6 +285,7 @@ meta(key, value)
 - **模型可见文案（P1）**：修正 `operation`/`file_path`/`symbol_name`/`roles` 的陈旧描述；`flow` 增加工作区包含校验，与 README 的边界声明一致。
 - **死代码（P2）**：删除未使用的 `src/prompts.js`，人设只保留在 `cordis.patch.yml` 一处。
 - **测试生成（P2）**：`generate_tests` 不再自行遍历分支，改为消费 `control_flow` 的块/边报告：每条分支边与循环进入/跳过各一例，抛出点各一例，`boundary` 追加比较边界与空/零输入；报告同时新增 `parameters`，供骨架与 `control_flow` 文本输出使用。回归测试见 `test/testgen.test.mjs`（含生成代码的语法树校验）。
+- **控制流（P0）**：`findDeclaration` 改为“起点一致的最深非叶节点”，首声明不再命中根节点（metrics/roles/testgen 同步受益）；控制流遍历器改为语言无关，节点角色全部由 `control-flow-spec.js` 描述（if/循环/switch 系列/terminator/try/arm 容器/else 等），新增语言只加一份描述；switch/match/when/case 臂与其内部 return/throw 进入图；`break`/`continue` 连到最近循环的 join/header；调用点单遍收集并去重；无 body 声明返回 `unavailable`；文本输出标注截断；指标按分支结果计数（switch 臂只计一次）。回归测试见 `test/control-flow.test.mjs`（12 种语言夹具、首声明、break/continue、调用去重、try/catch、截断、子串匹配、switch 测试生成）。
 
 ## 8. 风险与后续
 

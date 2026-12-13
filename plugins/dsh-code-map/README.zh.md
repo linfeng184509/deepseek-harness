@@ -22,7 +22,7 @@ description: "从 o143code code-map 子系统移植到 DeepSeek Harness 的 tree
 | `flow` | 文件或目录的 Mermaid 流程图。 |
 | `callers` | 入边调用方，支持 offset/limit 分页。 |
 | `metrics` | 行数、参数数、圈复杂度、嵌套深度。 |
-| `control_flow` | 块/边控制流报告，含调用点、返回、抛出与诊断。 |
+| `control_flow` | 语句级控制流报告：if/循环/switch（match/when/case）块、break/continue 目标、try/catch、调用点、返回、抛出与诊断。 |
 | `roles` | 角色、职责、交互、入口点。 |
 | `flow_domain` | 业务域关键字 → 调用图连通分量的 Mermaid 子流程。 |
 | `find` | 按名字子串与可选文件/carrier 查找符号。 |
@@ -129,7 +129,7 @@ TypeScript、TSX、JavaScript/JSX、Python、Go、Rust、Java、Kotlin、C、C++
 - 只索引模块级变量/常量；函数内局部变量不进入符号表。
 - 命名包导入建包外部边（版本以 `package@version` 标注）；无法归属的裸调用记为 `<global>`。仅当工作区有可识别清单（package.json/pyproject/go.mod/Cargo.toml/pom/gradle）时才按声明过滤；无清单时保留全部外部边。
 - 测试/fixture 的调用边默认跳过（`indexTestCalls: false`），但保留其符号。
-- 控制流是结构化块/边轮廓，不包含原实现的完整污点/def-use 数据流。
+- 控制流是语句级块/边轮廓：覆盖 if、循环、switch/match/when 分支与 try/catch，不包含表达式级分支（三元、`&&`、`||`）与 switch fallthrough，也不包含原实现的完整污点/def-use 数据流。无 body 的声明返回 `unavailable`，而不是伪造空图。
 - 领域/分层分类是确定性的路径启发式；原 `get_domain_summary` 会调用 LLM，本移植不调用。
 - 持久化语法树与调用图会让状态库明显变大；大仓库可用 `excludes` 收窄范围。
 
