@@ -445,6 +445,7 @@ export async function flowPath(absolutePath, workspaceRoot, options = {}) {
     for (const entry of entries) {
       if (files.length >= maxFiles) return
       if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'build') continue
+      if (entry.isSymbolicLink()) continue
       const full = `${directory}/${entry.name}`
       if (entry.isDirectory()) await walk(full)
       else if (languageForPath(entry.name) !== undefined) files.push(full)

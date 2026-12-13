@@ -6,6 +6,7 @@
  * because a default export would make the Loader discard `inject` and `apply`.
  */
 
+import { isAbsolute } from 'node:path'
 import { closeAllIndexes, resolveStateRoot, workspaceIndex } from './src/service.js'
 import { createCodeMapTool } from './src/tool.js'
 import { GoalGraphStore } from './src/goal-graph.js'
@@ -20,7 +21,7 @@ export const name = 'code-map'
 /** Services required by this plugin. */
 export const inject = ['tools', 'workingDirectory']
 
-const INTEGER_FIELDS = ['indexBudgetMs', 'maxFiles', 'maxFileBytes', 'maxDirectoryDepth']
+const INTEGER_FIELDS = ['indexBudgetMs', 'queryBudgetMs', 'maxFiles', 'maxFileBytes', 'maxDirectoryDepth']
 
 /**
  * Validate the loader row config and fill defaults.
@@ -41,7 +42,7 @@ export function resolveSettings(config = {}) {
     settings[field] = value
   }
   if (config.stateDir !== undefined) {
-    if (typeof config.stateDir !== 'string' || config.stateDir === '') {
+    if (typeof config.stateDir !== 'string' || config.stateDir === '' || !isAbsolute(config.stateDir)) {
       throw new Error('code-map: stateDir must be an absolute directory path')
     }
     settings.stateDir = config.stateDir

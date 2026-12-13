@@ -124,6 +124,19 @@ test('a call without a session workspace is refused', async () => {
   )
 })
 
+test('tool output reports discovery truncation', async () => {
+  const workspace = await makeWorkspace()
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000, maxFiles: 1 })
+  const tool = createCodeMapTool({ ctx: { workingDirectory: { ensure: async () => workspace.root } }, indexFor: () => index })
+  try {
+    const output = await tool.execute({ operation: 'getSymbols', file_path: 'a.ts' }, { agent: { id: 's' }, signal })
+    assert.match(output, /discovery stopped at maxFiles=1/)
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
+
 test('callers, metrics, control_flow, and roles render', async () => {
   await withTool(async tool => {
     const callers = await tool.execute({ operation: 'callers', file_path: 'a.ts', symbol_name: 'greet' }, { agent: { id: 's' }, signal })

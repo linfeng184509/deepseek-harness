@@ -9,13 +9,14 @@
 
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
 import { SOURCE_EXTENSIONS, languageForPath } from './languages.js'
 import { parseSource } from './treesitter.js'
 import { extractFileFacts } from './extract.js'
 import { diffSymbols } from './node-diff.js'
 import { renderConsistencyReport } from './tool.js'
+import { workspaceRelative } from './service.js'
 
 const run = promisify(execFile)
 const SOURCE_PATTERN = new RegExp(`\\.(?:${SOURCE_EXTENSIONS.map(ext => ext.slice(1)).join('|')})$`)
@@ -87,9 +88,13 @@ export function createChangeEffectTool({ ctx, indexFor }) {
       if (workspaceRoot === undefined) throw new Error('change_effect requires a session workspace directory')
       const index = indexFor(workspaceRoot)
       await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs })
+      const pathspec = typeof args.path === 'string' && args.path !== '' ? workspaceRelative(workspaceRoot, args.path) : undefined
+      if (pathspec !== undefined && (pathspec === '..' || pathspec.startsWith('../') || isAbsolute(pathspec))) {
+        throw new Error(`change_effect path must stay inside the workspace; received ${args.path}`)
+      }
       let status
       try {
-        status = await run('git', ['status', '--porcelain'], { cwd: workspaceRoot, timeout: 20_000 })
+        status = await run('git', ['status', '--porcelain', ...(pathspec === undefined ? [] : ['--', pathspec])], { cwd: workspaceRoot, timeout: 20_000 })
       } catch {
         return 'Not a git repository or git is not available. Run this command in a git repository.'
       }

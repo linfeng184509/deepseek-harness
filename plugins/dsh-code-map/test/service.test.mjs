@@ -246,3 +246,62 @@ test('stale database handle cleanup leaves no lock', async () => {
   await workspace.cleanup()
   assert.ok(true)
 })
+
+test('reports discovery truncation instead of silently indexing part of the workspace', async () => {
+  const files = {}
+  for (let index = 0; index < 6; index++) files[`f${index}.ts`] = `export const value${index} = ${index}\n`
+  const workspace = await makeWorkspace(files)
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000, maxFiles: 2 })
+  try {
+    const stats = await index.ensureIndexed()
+    assert.equal(stats.discoveryTruncated, true)
+    assert.ok(stats.errors.some(message => message.includes('maxFiles=2')), JSON.stringify(stats.errors))
+    assert.equal(stats.files, 2)
+    assert.equal(index.stats().discoveryTruncated, true)
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
+
+test('flow refuses paths outside the workspace', async () => {
+  const workspace = await makeWorkspace({ 'a.ts': 'export function a() { return 1 }\n' })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  try {
+    await index.ensureIndexed()
+    await assert.rejects(() => index.flow('../outside.ts'), /inside the workspace/)
+    const output = await index.flow('.', { format: 'md' })
+    assert.match(output, /^```mermaid/)
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
+
+test('unindexed files are reported as unindexed, not as missing trees', async () => {
+  const workspace = await makeWorkspace({ 'a.ts': 'export function a() { return 1 }\n' })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  try {
+    await index.ensureIndexed()
+    const metrics = index.metrics('never-indexed.ts')
+    assert.equal(metrics.metrics.length, 0)
+    assert.match(metrics.errors[0], /not indexed/)
+    assert.equal(index.controlFlow('a', 'never-indexed.ts').status, 'not_indexed')
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
+
+test('disabling tree persistence explains missing metrics and control flow', async () => {
+  const workspace = await makeWorkspace({ 'a.ts': 'export function a() { return 1 }\n' })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000, persistTrees: false })
+  try {
+    await index.ensureIndexed()
+    assert.match(index.metrics('a.ts').errors[0], /persistTrees is disabled/)
+    assert.equal(index.controlFlow('a', 'a.ts').status, 'unavailable')
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})

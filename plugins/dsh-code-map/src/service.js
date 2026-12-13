@@ -8,9 +8,9 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { languageForPath } from './languages.js'
 import { IgnoreStack } from './ignore.js'
@@ -308,6 +308,7 @@ export class WorkspaceCodeMap {
     let unchanged = 0
     let removed = 0
     let truncated = false
+    let structureChanged = false
     let bytesRead = 0
     /** @type {string[]} */
     const parsedFiles = []
@@ -316,7 +317,9 @@ export class WorkspaceCodeMap {
     const flush = () => {
       if (batch.length === 0) return
       try {
-        writeFiles(db, batch)
+        // A changed symbol set can flip resolution for raw calls in files this
+        // pass did not parse, so it forces the full re-resolve below.
+        if (writeFiles(db, batch).structureChanged) structureChanged = true
       } catch (error) {
         for (const entry of batch) errors.push(`${entry.meta.file}: ${String(error)}`)
       }
@@ -399,10 +402,12 @@ export class WorkspaceCodeMap {
     }
 
     if (parsed > 0 || removed > 0 || options.force || needsFullResolve) {
-      // A pending resolution from a crashed run forces a full re-resolve even
-      // when this run parsed nothing new.
-      const incremental = parsedFiles.length > 0 && removed === 0 && truncated && !options.force && !needsFullResolve
-      this.resolveGraph(incremental ? parsedFiles : undefined)
+      // Re-resolve only the parsed files when their symbol sets are unchanged:
+      // their edges are rebuilt in place while edges other files hold into them
+      // stay valid (symbols are updated, not replaced). A changed symbol set,
+      // a deletion, or a forced pass invalidates resolution elsewhere.
+      const fullResolve = options.force === true || needsFullResolve || removed > 0 || structureChanged
+      this.resolveGraph(fullResolve || parsedFiles.length === 0 ? undefined : parsedFiles)
     }
     writeMeta(db, 'pending_resolution', '0')
     writeMeta(db, 'last_indexed_at', String(Date.now()))
@@ -418,6 +423,7 @@ export class WorkspaceCodeMap {
       unchanged,
       removed,
       truncated,
+      discoveryTruncated: this.discoveryTruncated === true,
       bytesRead,
       durationMs: Date.now() - started,
       errors,
@@ -443,7 +449,7 @@ export class WorkspaceCodeMap {
   resolveGraph(files) {
     const db = this.store()
     const symbols = loadSymbols(db)
-    const inputs = loadResolutionInputs(db)
+    const inputs = loadResolutionInputs(db, files === undefined ? {} : { files })
     const resolved = resolveAll({
       symbols,
       rawCalls: inputs.calls,
@@ -551,6 +557,17 @@ export class WorkspaceCodeMap {
     const blob = getTreeBlob(this.store(), file)
     if (blob === undefined) return undefined
     return deserializeTree(decodeTreeBlob(blob.data))
+  }
+
+  /**
+   * Explain why an indexed file has no stored tree.
+   * @param {string} file Workspace-relative path.
+   * @returns {string} Diagnostic for metrics and control-flow results.
+   */
+  missingTreeReason(file) {
+    const status = fileStatus(this.store(), file)
+    if (status !== undefined && !status.parseOk && status.error !== null) return `file failed to parse: ${status.error}`
+    return 'no stored tree for this file (persistTrees is disabled)'
   }
 
   /**
@@ -680,9 +697,12 @@ export class WorkspaceCodeMap {
    * @returns {{file: string, metrics: object[], errors: string[]}} Metrics.
    */
   metrics(file) {
+    if (!this.hasFile(file)) {
+      return { file, metrics: [], errors: [`${file} is not indexed (check maxFiles, excludes, .gitignore, or the path)`] }
+    }
     const symbols = this.getSymbols(file)
     const tree = this.loadTree(file)
-    if (tree === undefined) return { file, metrics: [], errors: ['no stored tree for this file'] }
+    if (tree === undefined) return { file, metrics: [], errors: [this.missingTreeReason(file)] }
     const metrics = []
     for (const symbol of symbols) {
       if (symbol.kind !== 'function' && symbol.kind !== 'method') continue
@@ -701,12 +721,15 @@ export class WorkspaceCodeMap {
    * @returns {object} Report or a not-found/ambiguous result.
    */
   controlFlow(name, file, carrier) {
+    if (!this.hasFile(file)) {
+      return { status: 'not_indexed', reason: `${file} is not indexed (check maxFiles, excludes, .gitignore, or the path)` }
+    }
     const matches = this.findSymbols(name, { file, carrier })
     if (matches.length === 0) return { status: 'not_found', candidates: [] }
     if (matches.length > 1) return { status: 'ambiguous', candidates: this.candidates(matches) }
     const symbol = matches[0]
     const tree = this.loadTree(file)
-    if (tree === undefined) return { status: 'unavailable', reason: 'no stored tree for this file' }
+    if (tree === undefined) return { status: 'unavailable', reason: this.missingTreeReason(file) }
     const declaration = findDeclaration(tree.root, symbol)
     if (declaration === undefined) return { status: 'unavailable', reason: 'declaration node not found in the stored tree' }
     return {
@@ -1478,6 +1501,25 @@ export class WorkspaceCodeMap {
   }
 
   /**
+   * Reject a path whose real location is outside the workspace, including one
+   * reached through a symlink.
+   * @param {string} absolute Absolute path to check.
+   * @param {string} input Original argument, for the diagnostic.
+   * @returns {Promise<void>} Rejects when the real path leaves the workspace.
+   */
+  async assertInsideWorkspace(absolute, input) {
+    const [realRoot, realTarget] = await Promise.all([
+      realpath(this.workspaceRoot).catch(() => undefined),
+      realpath(absolute).catch(() => undefined),
+    ])
+    if (realRoot === undefined || realTarget === undefined) return
+    const rel = relative(realRoot, realTarget)
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      throw new Error(`path must stay inside the workspace; received ${input}`)
+    }
+  }
+
+  /**
    * Render a Mermaid flowchart for a file or directory.
    * @param {string} filePath Absolute or workspace-relative path.
    * @param {{direction?: string, format?: string}} [options] Rendering options.
@@ -1485,6 +1527,13 @@ export class WorkspaceCodeMap {
    */
   async flow(filePath, options = {}) {
     const absolute = resolve(this.workspaceRoot, filePath)
+    // `flow` parses source directly instead of reading the index, so it owns the
+    // workspace containment check the indexed operations get from discovery.
+    const relativePath = relative(this.workspaceRoot, absolute).replaceAll(sep, '/')
+    if (relativePath === '..' || relativePath.startsWith('../') || isAbsolute(relativePath)) {
+      throw new Error(`flow path must stay inside the workspace; received ${filePath}`)
+    }
+    await this.assertInsideWorkspace(absolute, filePath)
     const mermaid = await flowPath(absolute, this.workspaceRoot, { direction: options.direction })
     if (options.format === 'md' || options.format === 'markdown') return `\`\`\`mermaid\n${mermaid}\n\`\`\``
     return mermaid
@@ -1557,6 +1606,7 @@ export class WorkspaceCodeMap {
     return {
       ...counts(db),
       lastIndexedAt: Number(readMeta(db, 'last_indexed_at') ?? 0),
+      discoveryTruncated: this.discoveryTruncated === true,
     }
   }
 }

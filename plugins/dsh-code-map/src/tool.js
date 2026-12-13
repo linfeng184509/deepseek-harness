@@ -49,7 +49,7 @@ Operations:
 - callers: list what calls one symbol, with offset/limit pagination.
 - metrics: per-function line count, parameter count, cyclomatic complexity, and nesting depth.
 - control_flow: a block/edge control-flow report for one symbol, with call sites, returns, throws, and diagnostics.
-- roles: roles, responsibilities, interactions, and entry points for a file or the indexed workspace.
+- roles: roles, responsibilities, interactions, and entry points for one file, a directory, an explicit file list, or an indexed domain.
 - flow_domain: discover a business domain by keyword and render its call-graph components as Mermaid processes.
 - find: locate symbols by name substring and optional file/carrier.
 - context: show the symbol at a line and the surrounding source lines.
@@ -72,15 +72,15 @@ export const CODE_MAP_PARAMETERS = {
     operation: {
       type: 'string',
       enum: OPERATIONS,
-      description: 'getSymbols, callees, trace, or flow.',
+      description: 'Operation to run; the operation list above names every supported value.',
     },
     file_path: {
       type: 'string',
-      description: 'File to inspect or scope the lookup to, relative to the workspace or absolute. Required for getSymbols, callees, trace, flow, metrics, and control_flow; optional for callers and roles.',
+      description: 'File to inspect or scope the lookup to, relative to the workspace or absolute. Required by the per-file operations; optional for callers, roles, find, and files_by_nouns.',
     },
     symbol_name: {
       type: 'string',
-      description: 'Symbol name for callees, or "source -> target" for trace. Required for those operations.',
+      description: 'Symbol name for callees, control_flow, neighbors, impact, and find; "source -> target" for trace.',
     },
     carrier: {
       type: 'string',
@@ -245,6 +245,9 @@ export function createCodeMapTool({ ctx, indexFor }) {
           indexNote = `\n\nIndex note: parsing paused after ${stats.durationMs}ms with ${stats.parsed} file(s) updated; background indexing continues.`
           index.scheduleBackground()
         }
+        if (stats.discoveryTruncated) {
+          indexNote += `\n\nIndex note: discovery stopped at maxFiles=${index.settings.maxFiles}; files past the cap are not indexed. Raise maxFiles or add excludes to index the rest of the workspace.`
+        }
       }
       const output = await runOperation(index, operation, args, workspaceRoot)
       let report = ''
@@ -358,6 +361,7 @@ async function runOperation(index, operation, args, workspaceRoot) {
           "Provide 'carrier' to disambiguate.",
         ].join('\n')
       }
+      if (result.status === 'not_indexed') return `File is not indexed: ${result.reason}`
       if (result.status === 'unavailable') return `Control flow unavailable: ${result.reason}`
       if (args.format === 'json') return JSON.stringify(result.report, null, 2)
       return formatControlFlow(result.report)
@@ -519,6 +523,7 @@ function formatCallers(result) {
 function formatControlFlow(report) {
   const lines = [
     `Symbol: ${report.symbol.name} (${report.symbol.kind}) in ${report.symbol.file}:${report.symbol.line}-${report.symbol.endLine}`,
+    `Parameters: ${report.parameters.length === 0 ? 'none' : report.parameters.join(', ')}`,
     `Control flow: ${report.blocks.length} block(s), ${report.edges.length} edge(s)`,
   ]
   for (const block of report.blocks.slice(0, 80)) {

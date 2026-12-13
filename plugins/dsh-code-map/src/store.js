@@ -286,27 +286,33 @@ export function listFileRows(db) {
  * @param {DatabaseSync} db Open database.
  * @param {{file: string, hash: string, language: string, mtimeMs: number, size: number}} meta File identity.
  * @param {{symbols: object[], calls: object[], imports: object[], heritage: object[], errors: string[]}} facts Extracted facts.
- * @returns {void}
+ * @returns {{structureChanged: boolean}} Whether the file's symbol set changed.
  */
 export function replaceFile(db, meta, facts) {
-  writeFiles(db, [{ meta, facts }])
+  return writeFiles(db, [{ meta, facts }])
 }
 
 /**
  * Store many parsed files in one transaction.
  *
  * One transaction per batch avoids a durability sync per file, which dominates
- * indexing time on Windows and macOS.
+ * indexing time on Windows and macOS. `structureChanged` reports an added or
+ * removed symbol id in any file, which makes edges in other files resolvable
+ * differently, so the caller must re-resolve the whole workspace.
  * @param {DatabaseSync} db Open database.
  * @param {{meta: object, facts: object}[]} entries Parsed files.
- * @returns {void}
+ * @returns {{structureChanged: boolean}} Whether any file's symbol set changed.
  */
 export function writeFiles(db, entries) {
-  if (entries.length === 0) return
+  if (entries.length === 0) return { structureChanged: false }
   db.exec('BEGIN IMMEDIATE')
   try {
-    for (const { meta, facts } of entries) writeOne(db, meta, facts)
+    let structureChanged = false
+    for (const { meta, facts } of entries) {
+      if (writeOne(db, meta, facts)) structureChanged = true
+    }
     db.exec('COMMIT')
+    return { structureChanged }
   } catch (error) {
     db.exec('ROLLBACK')
     throw error
@@ -318,10 +324,21 @@ export function writeFiles(db, entries) {
  * @param {DatabaseSync} db Open database.
  * @param {object} meta File identity.
  * @param {object} facts Extracted facts.
- * @returns {void}
+ * @returns {boolean} Whether the file's symbol set changed.
  */
 function writeOne(db, meta, facts) {
-  db.prepare('DELETE FROM symbols WHERE file = ?').run(meta.file)
+  // Symbols are diffed, not deleted and reinserted: `calls` cascades on symbol
+  // delete, so replacing a row would silently drop every edge another file has
+  // into this one. Only symbols that truly disappeared are deleted; the rest
+  // are updated in place, which keeps incoming edges valid across a reindex.
+  const existing = new Set(db.prepare('SELECT id FROM symbols WHERE file = ?').all(meta.file).map(row => String(row.id)))
+  const next = new Set(facts.symbols.map(symbol => symbol.id))
+  let structureChanged = false
+  for (const id of existing) {
+    if (next.has(id)) continue
+    db.prepare('DELETE FROM symbols WHERE id = ?').run(id)
+    structureChanged = true
+  }
   db.prepare('DELETE FROM raw_calls WHERE file = ?').run(meta.file)
   db.prepare('DELETE FROM imports WHERE file = ?').run(meta.file)
   db.prepare('DELETE FROM heritage WHERE file = ?').run(meta.file)
@@ -330,11 +347,24 @@ function writeOne(db, meta, facts) {
     'INSERT OR REPLACE INTO files (path, hash, language, mtime_ms, size, parse_ok, error, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(meta.file, meta.hash, meta.language, meta.mtimeMs, meta.size, facts.errors.length === 0 ? 1 : 0, facts.errors.join('; ') || null, Date.now())
 
-  const insertSymbol = db.prepare(
-    'INSERT OR REPLACE INTO symbols (id, file, name, kind, start_line, start_col, end_line, end_col, detail, parent_id, package) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
-  )
+  const upsertSymbol = db.prepare(`
+    INSERT INTO symbols (id, file, name, kind, start_line, start_col, end_line, end_col, detail, parent_id, package)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+    ON CONFLICT(id) DO UPDATE SET
+      file = excluded.file,
+      name = excluded.name,
+      kind = excluded.kind,
+      start_line = excluded.start_line,
+      start_col = excluded.start_col,
+      end_line = excluded.end_line,
+      end_col = excluded.end_col,
+      detail = excluded.detail,
+      parent_id = excluded.parent_id,
+      package = excluded.package
+  `)
   for (const symbol of facts.symbols) {
-    insertSymbol.run(
+    if (!existing.has(symbol.id)) structureChanged = true
+    upsertSymbol.run(
       symbol.id,
       meta.file,
       symbol.name,
@@ -363,6 +393,7 @@ function writeOne(db, meta, facts) {
   else if (meta.treeBlob !== undefined) {
     db.prepare('INSERT OR REPLACE INTO trees (file, format, data) VALUES (?, ?, ?)').run(meta.file, meta.treeFormat ?? 1, meta.treeBlob)
   }
+  return structureChanged
 }
 
 /**
@@ -439,14 +470,19 @@ export function toSymbol(row) {
 /**
  * Read the raw call sites and import/heritage facts needed for resolution.
  * @param {DatabaseSync} db Open database.
+ * @param {{files?: readonly string[]}} [options] Optional source-file filter.
  * @returns {{calls: object[], imports: object[], heritage: object[], files: string[]}} Resolution inputs.
  */
-export function loadResolutionInputs(db) {
-  const calls = db.prepare('SELECT id, file, source_id, name, carrier, line, condition FROM raw_calls').all()
-  const imports = db.prepare('SELECT file, local, source FROM imports').all()
-  const heritage = db.prepare('SELECT file, source_id, name, kind, line FROM heritage').all()
-  const files = db.prepare('SELECT path FROM files').all()
-  return { calls, imports, heritage, files: files.map(row => String(row.path)) }
+export function loadResolutionInputs(db, options = {}) {
+  const files = options.files
+  if (files !== undefined && files.length === 0) return { calls: [], imports: [], heritage: [], files: [] }
+  const filter = files === undefined ? '' : ` WHERE file IN (${files.map(() => '?').join(', ')})`
+  const bind = files === undefined ? [] : [...files]
+  const calls = db.prepare(`SELECT id, file, source_id, name, carrier, line, condition FROM raw_calls${filter}`).all(...bind)
+  const imports = db.prepare(`SELECT file, local, source FROM imports${filter}`).all(...bind)
+  const heritage = db.prepare(`SELECT file, source_id, name, kind, line FROM heritage${filter}`).all(...bind)
+  const rows = db.prepare('SELECT path FROM files').all()
+  return { calls, imports, heritage, files: rows.map(row => String(row.path)) }
 }
 
 /**
@@ -497,10 +533,23 @@ export function replaceCallsForFiles(db, files, resolved) {
  */
 function insertResolved(db, resolved) {
   // External symbols must exist before edges reference them: `calls.target_id`
-  // has a foreign key to `symbols(id)`.
-  const insertExternal = db.prepare(
-    'INSERT OR REPLACE INTO symbols (id, file, name, kind, start_line, start_col, end_line, end_col, detail, parent_id, package) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, ?)',
-  )
+  // has a foreign key to `symbols(id)`. The upsert keeps the row identity, so
+  // an incremental pass does not cascade-delete edges other files already have
+  // into the same package symbol.
+  const insertExternal = db.prepare(`
+    INSERT INTO symbols (id, file, name, kind, start_line, start_col, end_line, end_col, detail, parent_id, package)
+    VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      kind = excluded.kind,
+      start_line = excluded.start_line,
+      start_col = excluded.start_col,
+      end_line = excluded.end_line,
+      end_col = excluded.end_col,
+      detail = excluded.detail,
+      parent_id = NULL,
+      package = excluded.package
+  `)
   for (const symbol of resolved.externalSymbols) {
     insertExternal.run(
       symbol.id,
