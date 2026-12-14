@@ -12,7 +12,7 @@
 4. **三层失效指纹**（源码 hash、解析器指纹、schema 版本）与可重建的缓存语义；
 5. **结构优先的 agent 纪律**：先看符号/调用图，再读文件。
 
-本重构保留这五点，把交付形态改为 DSH 插件包：一个 Host 插件注册 `code_map` 工具，一个 bundle patch 声明「Code agent」预设。工具收敛为四个操作（`getSymbols`、`callees`、`trace`、`flow`），索引改为 Node 内置 `node:sqlite`、可增量重建、单次查询有预算并在后台续建。未移植的 11 个工具与派生分析（指标、角色、CFG/数据流、领域/分层、runbook、测试生成）作为后续扩展点列出。
+本重构保留这五点，把交付形态改为 DSH 插件包：一个 Host 插件注册 5 个模型工具，一个 bundle patch 声明「Code agent」预设。`code_map` 提供 19 个操作，索引改为 Node 内置 `node:sqlite`、可增量重建、单次查询有预算并在后台续建。派生分析（指标、角色、控制流、领域/分层、runbook、测试生成）与变更影响、目标图均由独立工具提供。
 
 ## 2. 原项目机制解剖
 
@@ -176,7 +176,7 @@ meta(key, value)
 
 为控制 schema 成本，15 个原工具收敛为 5 个模型工具：
 
-- `code_map`（9 操作）：`getSymbols`、`callees`、`trace`、`flow`、`callers`、`metrics`、`control_flow`、`roles`、`flow_domain`。
+- `code_map`（19 操作）：`getSymbols`、`callees`、`trace`、`flow`、`callers`、`metrics`、`control_flow`、`roles`、`flow_domain`、`find`、`context`、`impact`、`stats`、`summary`、`tour`、`chunk`、`neighbors`、`nouns`、`files_by_nouns`。
 - `project_map`（7 视图）：`map`、`layers`、`domain`、`list_files`、`runbook`、`testing_guide`、`projects`。
 - `change_effect`：`git status` + 受影响调用方。
 - `generate_tests`：从控制流报告生成测试骨架（分支边、循环进入/跳过、抛出路径、边界比较）。

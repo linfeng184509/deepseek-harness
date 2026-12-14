@@ -15,6 +15,47 @@ window.__ModuleLoader__.load({
     const React = require("react")
     const h = React.createElement
 
+    const NS = `codeMap`
+    const EN = {
+      title: `Goal graph`,
+      noGraph: `No graph in this result`,
+      running: `Running`,
+      preparing: `Preparing`,
+      roles: `Roles`,
+      files: `Files`,
+      methods: `Methods`,
+      interactions: `Interactions`,
+      create: `Create`,
+      modify: `Modify`,
+      delete: `Delete`,
+      legend: `solid: carrier / declares / implements · dashed: depends on`,
+      ariaLabel: `Goal graph`,
+      summary: `{roles} roles, {files} files, {methods} methods, {interactions} interactions`,
+      verified: `verified`,
+      mismatch: `mismatch`,
+      not_started: `not started`,
+    }
+    const ZH = {
+      title: `目标图`,
+      noGraph: `此结果不包含目标图`,
+      running: `运行中`,
+      preparing: `准备中`,
+      roles: `角色`,
+      files: `文件`,
+      methods: `方法`,
+      interactions: `交互`,
+      create: `新建`,
+      modify: `修改`,
+      delete: `删除`,
+      legend: `实线：载体 / 声明 / 实现 · 虚线：依赖`,
+      ariaLabel: `目标图`,
+      summary: `{roles} 个角色，{files} 个文件，{methods} 个方法，{interactions} 个交互`,
+      verified: `已验证`,
+      mismatch: `不一致`,
+      not_started: `未开始`,
+    }
+    const fallbackT = key => EN[key] ?? key
+
     const COLUMN_WIDTH = 156
     const COLUMN_GAP = 22
     const MARGIN = 12
@@ -84,12 +125,12 @@ window.__ModuleLoader__.load({
      * @param {object} graph Canonical graph from presentationMeta.
      * @returns {string} SVG markup.
      */
-    function renderInlineSvg(graph) {
+    function renderInlineSvg(graph, t = fallbackT) {
       const columns = [
-        { key: `role`, title: `Roles`, items: graph.roles ?? [] },
-        { key: `file`, title: `Files`, items: graph.files ?? [] },
-        { key: `method`, title: `Methods`, items: graph.methods ?? [] },
-        { key: `interaction`, title: `Interactions`, items: graph.interactions ?? [] },
+        { key: `role`, title: t(`roles`), items: graph.roles ?? [] },
+        { key: `file`, title: t(`files`), items: graph.files ?? [] },
+        { key: `method`, title: t(`methods`), items: graph.methods ?? [] },
+        { key: `interaction`, title: t(`interactions`), items: graph.interactions ?? [] },
       ]
       const requirement = wrap(graph.requirement ?? ``, 90)
       const nodeTop = 20 + (requirement.length - 1) * 16 + 34
@@ -123,7 +164,7 @@ window.__ModuleLoader__.load({
       const borderColor = `var(--dsw-alias-border-secondary, #d0d7de)`
       const surface = `var(--dsw-alias-bg-secondary, #f6f8fa)`
       const lines = [
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Goal graph" style="width:100%;height:auto;display:block">`,
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(t(`ariaLabel`))}" style="width:100%;height:auto;display:block">`,
         `<defs><marker id="code-map-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${labelColor}"/></marker></defs>`,
         `<rect x="0" y="0" width="${width}" height="${height}" fill="none"/>`,
       ]
@@ -183,10 +224,10 @@ window.__ModuleLoader__.load({
       let legendX = MARGIN
       for (const change of [`create`, `modify`, `delete`]) {
         lines.push(`<rect x="${legendX}" y="${legendTop}" width="9" height="9" rx="2" fill="${CHANGE_FILL[change]}" stroke="${CHANGE_STROKE[change]}"/>`)
-        lines.push(`<text x="${legendX + 13}" y="${legendTop + 8}" font-family="system-ui, sans-serif" font-size="8.5" fill="${labelColor}">${change}</text>`)
+        lines.push(`<text x="${legendX + 13}" y="${legendTop + 8}" font-family="system-ui, sans-serif" font-size="8.5" fill="${labelColor}">${escapeXml(t(change))}</text>`)
         legendX += 62
       }
-      lines.push(`<text x="${legendX}" y="${legendTop + 8}" font-family="system-ui, sans-serif" font-size="8.5" fill="${labelColor}">solid: carrier / declares / implements · dashed: depends on</text>`)
+      lines.push(`<text x="${legendX}" y="${legendTop + 8}" font-family="system-ui, sans-serif" font-size="8.5" fill="${labelColor}">${escapeXml(t(`legend`))}</text>`)
       lines.push(`</svg>`)
       return lines.join(``)
     }
@@ -199,14 +240,13 @@ window.__ModuleLoader__.load({
         .join(`\n`)
     }
 
-    function summaryOf(graph) {
+    function summaryOf(graph, t = fallbackT) {
       if (graph === undefined || graph === null) return ``
-      return [
-        `${(graph.roles ?? []).length} roles`,
-        `${(graph.files ?? []).length} files`,
-        `${(graph.methods ?? []).length} methods`,
-        `${(graph.interactions ?? []).length} interactions`,
-      ].join(`, `)
+      return String(t(`summary`))
+        .replace(`{roles}`, String((graph.roles ?? []).length))
+        .replace(`{files}`, String((graph.files ?? []).length))
+        .replace(`{methods}`, String((graph.methods ?? []).length))
+        .replace(`{interactions}`, String((graph.interactions ?? []).length))
     }
 
     const VERDICT_COLOR = { verified: `#1a7f37`, mismatch: `#cf222e`, not_started: `#9a6700` }
@@ -249,19 +289,20 @@ window.__ModuleLoader__.load({
     function GoalGraphRow(props) {
       const phase = props.phase
       const block = props.block
+      const t = typeof props.t === `function` ? props.t : fallbackT
       const meta = phase === `result` && block !== null && block !== undefined ? block.meta : undefined
       const graph = meta !== null && typeof meta === `object` && meta.graph !== null && typeof meta.graph === `object` ? meta.graph : undefined
       const status = graph !== undefined
-        ? summaryOf(graph)
+        ? summaryOf(graph, t)
         : phase === `result`
-          ? `no graph in this result`
-          : phase === `start` ? `running` : `preparing`
+          ? t(`noGraph`)
+          : phase === `start` ? t(`running`) : t(`preparing`)
       const verdict = phase === `result` ? verdictOf(resultText(block)) : undefined
       const children = [
         h(`div`, { key: `head`, style: headStyle }, [
-          h(`span`, { key: `title`, style: titleStyle }, `Goal graph`),
+          h(`span`, { key: `title`, style: titleStyle }, t(`title`)),
           verdict !== undefined
-            ? h(`span`, { key: `verdict`, style: { color: verdict.color, fontWeight: 600 } }, verdict.status)
+            ? h(`span`, { key: `verdict`, style: { color: verdict.color, fontWeight: 600 } }, t(verdict.status))
             : null,
           h(`span`, { key: `status` }, status),
         ]),
@@ -270,7 +311,7 @@ window.__ModuleLoader__.load({
         children.push(h(`div`, {
           key: `svg`,
           style: { overflowX: `auto` },
-          dangerouslySetInnerHTML: { __html: renderInlineSvg(graph) },
+          dangerouslySetInnerHTML: { __html: renderInlineSvg(graph, t) },
         }))
       } else if (phase === `result`) {
         const text = resultText(block)
@@ -299,9 +340,20 @@ window.__ModuleLoader__.load({
      * @param {object} ctx Client root context.
      */
     function apply(ctx) {
+      const locale = typeof ctx.get === `function` ? ctx.get(`locale`) : undefined
+      let t = fallbackT
+      if (locale !== undefined && locale !== null) {
+        if (typeof ctx.effect === `function`) {
+          ctx.effect(() => locale.register(NS, `en`, EN), `code-map: en dictionary`)
+          ctx.effect(() => locale.register(NS, `zh`, ZH), `code-map: zh dictionary`)
+        }
+        t = locale.bind(NS)
+      }
       ctx.slots.inject(`tool.call.toolview`, () => ctx.slots.register({
         name: `tool.call.toolview`,
         key: `goal_graph`,
+        locale: NS,
+        inject: () => ({ t }),
       }, GoalGraphRow))
     }
 
@@ -310,6 +362,8 @@ window.__ModuleLoader__.load({
     exports.name = `code-map-goal-graph`
     exports.GoalGraphRow = GoalGraphRow
     exports.renderInlineSvg = renderInlineSvg
+    exports.EN = EN
+    exports.ZH = ZH
     return module.exports
   },
 })

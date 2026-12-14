@@ -9,7 +9,7 @@
  */
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 
 /** Graph document version. */
 export const GRAPH_VERSION = 1
@@ -18,6 +18,30 @@ const ID_COLLECTIONS = ['acs', 'roles', 'interactions', 'files', 'methods', 'tas
 
 /** File operations a target graph can request. */
 export const FILE_CHANGES = ['create', 'modify', 'delete']
+
+/**
+ * Normalize a workspace-relative graph file path to POSIX separators.
+ * @param {string} input Raw path from a graph.
+ * @returns {string} Normalized path without leading `./` or duplicate slashes.
+ */
+export function normalizeGraphPath(input) {
+  return String(input)
+    .replaceAll('\\', '/')
+    .split('/')
+    .filter(part => part !== '' && part !== '.')
+    .join('/')
+}
+
+/**
+ * Whether a graph path names an absolute location or escapes the workspace.
+ * @param {string} input Raw path from a graph.
+ * @returns {boolean} True when the path is not workspace-relative.
+ */
+function isUnsafeGraphPath(input) {
+  const value = String(input).replaceAll('\\', '/')
+  if (isAbsolute(input) || value.startsWith('/') || /^[A-Za-z]:/.test(value)) return true
+  return value.split('/').some(part => part === '..')
+}
 
 /**
  * Read an array property, rejecting non-arrays.
@@ -144,7 +168,14 @@ export function validateGraph(input) {
     if (typeof interaction.name !== 'string' || interaction.name === '') errors.push(`interactions[${index}].name must be a non-empty string`)
   }
   for (const [index, file] of (graph.files ?? []).entries()) {
-    if (typeof file.path !== 'string' || file.path === '') errors.push(`files[${index}].path must be a non-empty workspace-relative path`)
+    if (typeof file.path !== 'string' || file.path === '') {
+      errors.push(`files[${index}].path must be a non-empty workspace-relative path`)
+    } else if (isUnsafeGraphPath(file.path)) {
+      errors.push(`files[${index}].path must stay inside the workspace; received ${JSON.stringify(file.path)}`)
+    } else {
+      file.path = normalizeGraphPath(file.path)
+      if (file.path === '') errors.push(`files[${index}].path must name a file inside the workspace`)
+    }
     if (!FILE_CHANGES.includes(file.change)) {
       errors.push(`files[${index}].change must be one of ${FILE_CHANGES.join(', ')}; received ${JSON.stringify(file.change)}`)
     }
@@ -462,14 +493,15 @@ export async function verifyGraph(graph, index) {
   // Each check resolves to ok, not_started (target state not implemented yet),
   // or mismatch (the code contradicts the graph). "Not started" never passes.
   for (const file of graph.files ?? []) {
-    const indexed = index.hasFile(file.path)
+    const filePath = normalizeGraphPath(file.path)
+    const indexed = index.hasFile(filePath)
     const change = file.change ?? 'modify'
-    const existedBefore = graph.baseline?.files?.[file.path]
+    const existedBefore = graph.baseline?.files?.[filePath] ?? graph.baseline?.files?.[file.path]
     if (change === 'delete') {
       // A delete target is implemented only when the file is gone from both
       // disk and the index; still-present code contradicts the target.
       checks.push({
-        node: `file ${file.path} (delete)`,
+        node: `file ${filePath} (delete)`,
         state: indexed ? 'mismatch' : 'ok',
         detail: indexed ? 'file is still indexed after the graph deletes it' : 'file removed',
       })
@@ -479,14 +511,14 @@ export async function verifyGraph(graph, index) {
     // A create target must be absent before the work starts and present after.
     if (change === 'create' && existedBefore === true) {
       checks.push({
-        node: `file ${file.path} (create)`,
+        node: `file ${filePath} (create)`,
         state: 'mismatch',
         detail: 'file already existed when the graph was written; mark it modify',
       })
       continue
     }
     checks.push({
-      node: `file ${file.path} (${change})`,
+      node: `file ${filePath} (${change})`,
       state: indexed ? 'ok' : 'not_started',
       detail: indexed ? `indexed (${change})` : `not indexed yet (${change})`,
     })
@@ -506,7 +538,7 @@ export async function verifyGraph(graph, index) {
       checks.push({ node: `role ${role.name}`, state: 'mismatch', detail: `carrier file ${file.path} is marked for deletion` })
       continue
     }
-    const symbols = symbolsFor(index, file.path)
+    const symbols = symbolsFor(index, normalizeGraphPath(file.path))
     const named = symbols.filter(symbol => symbol.name === carrier.symbol)
     const found = named.find(symbol => symbol.kind === 'class' || symbol.kind === 'interface')
     checks.push({
@@ -533,7 +565,7 @@ export async function verifyGraph(graph, index) {
       })
       continue
     }
-    const symbols = symbolsFor(index, file.path)
+    const symbols = symbolsFor(index, normalizeGraphPath(file.path))
     const named = symbols.filter(symbol => symbol.name === method.name && (symbol.kind === 'function' || symbol.kind === 'method'))
     let matches = named
     if (method.carrier !== undefined && named.length > 0) {
@@ -557,13 +589,15 @@ export async function verifyGraph(graph, index) {
     for (const dependency of file.dependsOn ?? []) {
       const target = fileById.get(dependency)
       if (target === undefined) continue
-      const imports = index.imports(file.path)
-      const expected = target.path.replace(/\.[^.]+$/, '')
+      const filePath = normalizeGraphPath(file.path)
+      const targetPath = normalizeGraphPath(target.path)
+      const imports = index.imports(filePath)
+      const expected = targetPath.replace(/\.[^.]+$/, '')
       const linked = imports.some(item => {
         const source = item.source.replace(/\\/g, '/')
-        return source === target.path || expected.endsWith(source.replace(/^\.\//, '')) || source.endsWith(expected.split('/').pop() ?? expected)
+        return source === targetPath || expected.endsWith(source.replace(/^\.\//, '')) || source.endsWith(expected.split('/').pop() ?? expected)
       })
-      if (!linked) warnings.push(`${file.path} declares a dependency on ${target.path} but has no matching import`)
+      if (!linked) warnings.push(`${filePath} declares a dependency on ${targetPath} but has no matching import`)
     }
   }
   // Interaction wiring: two roles that declare the same interaction must be
@@ -574,7 +608,7 @@ export async function verifyGraph(graph, index) {
     if (role.carrier === undefined) continue
     const file = fileById.get(role.carrier.fileId)
     if (file === undefined || (file.change ?? 'modify') === 'delete') continue
-    const symbols = symbolsFor(index, file.path)
+    const symbols = symbolsFor(index, normalizeGraphPath(file.path))
     const carrier = symbols.find(symbol => symbol.name === role.carrier.symbol
       && (symbol.kind === 'class' || symbol.kind === 'interface'))
     if (carrier === undefined) continue
@@ -704,10 +738,17 @@ export class GoalGraphStore {
    * @returns {Promise<object | undefined>} Stored graph.
    */
   async read(sessionId) {
+    let text
     try {
-      return JSON.parse(await readFile(this.pathFor(sessionId), 'utf8'))
-    } catch {
-      return undefined
+      text = await readFile(this.pathFor(sessionId), 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') return undefined
+      throw new Error(`code-map: cannot read goal graph for session ${sessionId}: ${String(error?.message ?? error)}`)
+    }
+    try {
+      return JSON.parse(text)
+    } catch (error) {
+      throw new Error(`code-map: stored goal graph for session ${sessionId} is not valid JSON: ${String(error?.message ?? error)}`)
     }
   }
 

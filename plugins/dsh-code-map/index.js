@@ -7,7 +7,8 @@
  */
 
 import { isAbsolute } from 'node:path'
-import { closeAllIndexes, resolveStateRoot, workspaceIndex } from './src/service.js'
+import { WorkspaceCodeMap, resolveStateRoot } from './src/service.js'
+import { disposeTreeSitter } from './src/treesitter.js'
 import { createCodeMapTool } from './src/tool.js'
 import { GoalGraphStore } from './src/goal-graph.js'
 import { createGoalGraphTool } from './src/graph-tool.js'
@@ -22,6 +23,9 @@ export const name = 'code-map'
 export const inject = ['tools', 'workingDirectory']
 
 const INTEGER_FIELDS = ['indexBudgetMs', 'queryBudgetMs', 'maxFiles', 'maxFileBytes', 'maxDirectoryDepth']
+
+/** Number of mounted plugin scopes sharing the process-wide tree-sitter cache. */
+let activeScopes = 0
 
 /**
  * Validate the loader row config and fill defaults.
@@ -80,13 +84,14 @@ export function resolveSettings(config = {}) {
  */
 export function apply(ctx, config = {}) {
   const settings = resolveSettings(config)
+  activeScopes++
   /** @type {Map<string, import('./src/service.js').WorkspaceCodeMap>} */
   const indexes = new Map()
 
   const indexFor = workspaceRoot => {
     let index = indexes.get(workspaceRoot)
     if (index === undefined) {
-      index = workspaceIndex(workspaceRoot, settings)
+      index = new WorkspaceCodeMap(workspaceRoot, settings)
       indexes.set(workspaceRoot, index)
     }
     return index
@@ -111,9 +116,14 @@ export function apply(ctx, config = {}) {
     }
   })
 
-  ctx.effect(() => () => {
-    for (const index of indexes.values()) index.close()
+  let disposed = false
+  ctx.effect(() => async () => {
+    if (disposed) return
+    disposed = true
+    const closing = [...indexes.values()].map(index => index.dispose())
     indexes.clear()
-    closeAllIndexes()
-  }, 'code-map.closeIndexes()')
+    activeScopes--
+    await Promise.allSettled(closing)
+    if (activeScopes === 0) disposeTreeSitter()
+  }, 'code-map.dispose()')
 }

@@ -191,6 +191,35 @@ export class WorkspaceCodeMap {
 
   /** Close the database handle and stop background indexing. */
   close() {
+    this.stopTimers()
+    this.closed = true
+    if (this.db !== undefined) {
+      this.db.close()
+      this.db = undefined
+    }
+  }
+
+  /**
+   * Stop background work, wait for an in-flight index pass, then close.
+   * Plugin teardown uses this so a pass cannot touch a closed database.
+   * @returns {Promise<void>} Resolves after the database handle is closed.
+   */
+  async dispose() {
+    this.stopTimers()
+    this.closed = true
+    if (this.pending !== undefined) {
+      await this.pending.catch(() => {
+        // A failed pass has already reported its error; teardown still closes.
+      })
+    }
+    if (this.db !== undefined) {
+      this.db.close()
+      this.db = undefined
+    }
+  }
+
+  /** Clear the debounce and background-index timers. */
+  stopTimers() {
     if (this.backgroundTimer !== undefined) {
       clearTimeout(this.backgroundTimer)
       this.backgroundTimer = undefined
@@ -198,11 +227,6 @@ export class WorkspaceCodeMap {
     if (this.reindexTimer !== undefined) {
       clearTimeout(this.reindexTimer)
       this.reindexTimer = undefined
-    }
-    this.closed = true
-    if (this.db !== undefined) {
-      this.db.close()
-      this.db = undefined
     }
   }
 
@@ -266,7 +290,15 @@ export class WorkspaceCodeMap {
    * @returns {Promise<object>} Index statistics.
    */
   ensureIndexed(options = {}) {
-    this.pending ??= this.runIndex(options).finally(() => {
+    if (this.closed) return Promise.reject(new Error('code-map: workspace index is closed'))
+    if (this.pending !== undefined) {
+      const followUp = options.force === true || (options.focusFiles?.length ?? 0) > 0
+      if (!followUp) return this.pending
+      // A queued foreground request must not be answered by a background pass
+      // that may have started before its focus files changed.
+      return this.pending.catch(() => undefined).then(() => this.ensureIndexed(options))
+    }
+    this.pending = this.runIndex(options).finally(() => {
       this.pending = undefined
     })
     return this.pending
@@ -1519,11 +1551,25 @@ export class WorkspaceCodeMap {
    * @returns {Promise<void>} Rejects when the real path leaves the workspace.
    */
   async assertInsideWorkspace(absolute, input) {
-    const [realRoot, realTarget] = await Promise.all([
-      realpath(this.workspaceRoot).catch(() => undefined),
-      realpath(absolute).catch(() => undefined),
-    ])
-    if (realRoot === undefined || realTarget === undefined) return
+    const realRoot = await realpath(this.workspaceRoot).catch(() => undefined)
+    if (realRoot === undefined) return
+    // The target may not exist yet (for example a new SVG deliverable);
+    // resolve its nearest existing ancestor so a symlink cannot escape.
+    let current = absolute
+    const suffix = []
+    let realTarget
+    while (true) {
+      const real = await realpath(current).catch(() => undefined)
+      if (real !== undefined) {
+        realTarget = suffix.length === 0 ? real : join(real, ...suffix)
+        break
+      }
+      const parent = dirname(current)
+      if (parent === current) break
+      suffix.unshift(basename(current))
+      current = parent
+    }
+    if (realTarget === undefined) return
     const rel = relative(realRoot, realTarget)
     if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
       throw new Error(`path must stay inside the workspace; received ${input}`)
@@ -1658,34 +1704,6 @@ export function workspaceRelative(workspaceRoot, input) {
  */
 export function parentDirectory(filePath) {
   return dirname(filePath)
-}
-
-/** @type {Map<string, WorkspaceCodeMap>} */
-const instances = new Map()
-
-/**
- * Get or create the index for one workspace.
- * @param {string} workspaceRoot Absolute workspace directory.
- * @param {Partial<typeof DEFAULT_SETTINGS>} [settings] Index settings.
- * @returns {WorkspaceCodeMap} Index instance.
- */
-export function workspaceIndex(workspaceRoot, settings = {}) {
-  const key = resolve(workspaceRoot)
-  let instance = instances.get(key)
-  if (instance === undefined) {
-    instance = new WorkspaceCodeMap(key, settings)
-    instances.set(key, instance)
-  }
-  return instance
-}
-
-/**
- * Close every open workspace index. Used by tests and plugin teardown.
- * @returns {void}
- */
-export function closeAllIndexes() {
-  for (const instance of instances.values()) instance.close()
-  instances.clear()
 }
 
 export { fileStatus, incomingEdges }

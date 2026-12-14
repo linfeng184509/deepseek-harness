@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict'
+import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -70,6 +70,48 @@ test('client bundle registers a goal_graph tool view', () => {
   assert.equal(registrations[0].declaration.name, 'tool.call.toolview')
   assert.equal(registrations[0].declaration.key, 'goal_graph')
   assert.equal(typeof registrations[0].component, 'function')
+})
+
+test('client bundle registers locale dictionaries and renders Chinese labels', () => {
+  const { exports } = loadBundle()
+  const registrations = []
+  const dictionaries = []
+  let bound
+  const ctx = {
+    get(name) {
+      assert.equal(name, 'locale')
+      return {
+        register(namespace, language, dictionary) {
+          dictionaries.push({ namespace, language, dictionary })
+          return () => {}
+        },
+        bind() {
+          bound = key => exports.ZH[key] ?? exports.EN[key] ?? key
+          return bound
+        },
+      }
+    },
+    effect(factory) {
+      factory()
+      return () => {}
+    },
+    slots: {
+      inject(_name, factory) {
+        factory()
+      },
+      register(declaration, component) {
+        registrations.push({ declaration, component })
+        return () => {}
+      },
+    },
+  }
+  exports.apply(ctx)
+  assert.deepEqual(dictionaries.map(item => item.language).sort(), ['en', 'zh'])
+  assert.equal(dictionaries[0].namespace, 'codeMap')
+  assert.equal(registrations[0].declaration.inject().t, bound)
+  const svg = exports.renderInlineSvg(graph, registrations[0].declaration.inject().t)
+  assert.match(svg, /角色/)
+  assert.match(svg, /新建/)
 })
 
 test('inline SVG renders the graph with change styling and escaped text', () => {

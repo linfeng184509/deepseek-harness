@@ -1,7 +1,7 @@
 /**
  * Model-facing `code_map` tool over the workspace code map.
  *
- * One tool, four read-only operations. Names, parameters, and result text are
+ * One tool, nineteen read-only operations. Names, parameters, and result text are
  * model-facing: paths are workspace-relative, lines are one-based, and failures
  * explain how to make the query resolvable (for example by naming a carrier).
  */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { WorkspaceCodeMap } from '../src/service.js'
 import { parseSource } from '../src/treesitter.js'
@@ -112,6 +112,22 @@ test('validateGraph rejects incomplete graphs', () => {
   assert.deepEqual(validateGraph(graph).errors, [])
 })
 
+test('validateGraph normalizes graph file paths and rejects escapes', () => {
+  const windows = sampleGraph()
+  windows.files[0].path = '.\\a.ts'
+  const normalized = validateGraph(windows)
+  assert.deepEqual(normalized.errors, [])
+  assert.equal(normalized.graph.files[0].path, 'a.ts')
+
+  const escaping = sampleGraph()
+  escaping.files[0].path = '../outside.ts'
+  assert.ok(validateGraph(escaping).errors.some(error => error.includes('must stay inside the workspace')))
+
+  const absolute = sampleGraph()
+  absolute.files[0].path = '/tmp/a.ts'
+  assert.ok(validateGraph(absolute).errors.some(error => error.includes('must stay inside the workspace')))
+})
+
 test('validateGraph folds common field-name mistakes', () => {
   const graph = sampleGraph()
   graph.roles[0].carrier = { file: 'F1', symbol: 'Greeter' }
@@ -157,6 +173,11 @@ test('verifyGraph checks roles and methods against AST symbols', async () => {
     const result = await verifyGraph(graph, index)
     assert.equal(result.status, 'verified', formatVerify(result))
 
+    const windowsPaths = sampleGraph()
+    windowsPaths.files[0].path = '.\\a.ts'
+    const normalized = await verifyGraph(windowsPaths, index)
+    assert.equal(normalized.status, 'verified', formatVerify(normalized))
+
     // A method that is not declared anywhere is "not started", not a mismatch.
     const notStarted = sampleGraph()
     notStarted.methods[0].name = 'missingMethod'
@@ -172,6 +193,17 @@ test('verifyGraph checks roles and methods against AST symbols', async () => {
     const mismatch = await verifyGraph(wrongCarrier, index)
     assert.equal(mismatch.status, 'mismatch')
     assert.ok(mismatch.checks.some(check => check.state === 'mismatch' && check.node.includes('greet')))
+  })
+})
+
+test('GoalGraphStore distinguishes a missing graph from a corrupt one', async () => {
+  await withWorkspace(async (workspace) => {
+    const store = new GoalGraphStore(workspace.stateDir)
+    assert.equal(await store.read('missing-session'), undefined)
+    const path = store.pathFor('corrupt-session')
+    await mkdir(join(path, '..'), { recursive: true })
+    await writeFile(path, '{not json', 'utf8')
+    await assert.rejects(() => store.read('corrupt-session'), /not valid JSON/)
   })
 })
 

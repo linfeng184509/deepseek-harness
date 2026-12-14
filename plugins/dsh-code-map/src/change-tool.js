@@ -21,6 +21,42 @@ import { workspaceRelative } from './service.js'
 const run = promisify(execFile)
 const SOURCE_PATTERN = new RegExp(`\\.(?:${SOURCE_EXTENSIONS.map(ext => ext.slice(1)).join('|')})$`)
 
+/**
+ * Describe a git invocation failure without collapsing different causes.
+ * @param {object} error Error thrown by execFile.
+ * @returns {string} One-line cause.
+ */
+function describeGitFailure(error) {
+  const stderr = typeof error?.stderr === 'string' ? error.stderr.trim() : ''
+  if (error?.code === 'ENOENT') return 'git is not installed or not on PATH'
+  if (/not a git repository/i.test(stderr)) return 'this workspace is not a git repository'
+  if (error?.killed === true || error?.signal != null) return 'git did not finish before the timeout'
+  if (stderr !== '') return `git failed: ${stderr.split('\n')[0]}`
+  return `git failed: ${String(error?.message ?? error)}`
+}
+
+/**
+ * Parse `git status --porcelain=v1 -z --untracked-files=all` output.
+ * Rename/copy entries carry the source path in the next NUL-separated field.
+ * @param {string} output NUL-separated status output.
+ * @returns {{status: string, path: string}[]} Changed source files.
+ */
+function parsePorcelain(output) {
+  const fields = output.split('\0')
+  const changed = []
+  for (let index = 0; index < fields.length; index++) {
+    const entry = fields[index]
+    if (entry.length < 4) continue
+    const rawStatus = entry.slice(0, 2)
+    const path = entry.slice(3)
+    if (rawStatus[0] === 'R' || rawStatus[0] === 'C' || rawStatus[1] === 'R' || rawStatus[1] === 'C') index++
+    if (!SOURCE_PATTERN.test(path)) continue
+    const status = rawStatus.trim()
+    changed.push({ status: status === '' ? 'M' : status, path })
+  }
+  return changed
+}
+
 /** Cause priority, matching the reference's assess-edit ordering. */
 const CHANGE_TYPE_PRIORITY = {
   deleted_ref: 5,
@@ -94,18 +130,14 @@ export function createChangeEffectTool({ ctx, indexFor }) {
       }
       let status
       try {
-        status = await run('git', ['status', '--porcelain', ...(pathspec === undefined ? [] : ['--', pathspec])], { cwd: workspaceRoot, timeout: 20_000 })
-      } catch {
-        return 'Not a git repository or git is not available. Run this command in a git repository.'
+        status = await run('git', [
+          'status', '--porcelain=v1', '-z', '--untracked-files=all',
+          ...(pathspec === undefined ? [] : ['--', pathspec]),
+        ], { cwd: workspaceRoot, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })
+      } catch (error) {
+        return `Cannot inspect working-tree changes: ${describeGitFailure(error)}.`
       }
-      const changed = []
-      for (const line of status.stdout.split('\n')) {
-        if (line.trim() === '') continue
-        const state = line.slice(0, 2).trim()
-        const raw = line.slice(3).trim()
-        const path = (raw.includes(' -> ') ? raw.split(' -> ')[1] : raw).replace(/\\/g, '/')
-        if (SOURCE_PATTERN.test(path)) changed.push({ status: state === '' ? 'M' : state, path })
-      }
+      const changed = parsePorcelain(status.stdout)
       if (changed.length === 0) return 'No source file changes detected.'
       const revision = await run('git', ['rev-parse', 'HEAD'], { cwd: workspaceRoot, timeout: 10_000 })
         .then(result => result.stdout.trim())
@@ -130,7 +162,7 @@ export function createChangeEffectTool({ ctx, indexFor }) {
         let baselineSource
         let baselineSymbols
         if (!change.status.includes('A')) {
-          baselineSource = await run('git', ['show', `HEAD:${change.path}`], { cwd: workspaceRoot, timeout: 20_000 })
+          baselineSource = await run('git', ['show', `HEAD:${change.path}`], { cwd: workspaceRoot, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })
             .then(result => result.stdout)
             .catch(() => undefined)
           if (baselineSource !== undefined) baselineSymbols = await symbolsOf(change.path, baselineSource)

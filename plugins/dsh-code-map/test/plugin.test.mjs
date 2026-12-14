@@ -32,7 +32,7 @@ test('plugin identity and injections', () => {
   assert.deepEqual(inject, ['tools', 'workingDirectory'])
 })
 
-test('apply registers every tool and a cleanup effect', () => {
+test('apply registers every tool and a cleanup effect', async () => {
   const fake = fakeContext()
   apply(fake.ctx, {})
   assert.deepEqual(fake.registered.map(tool => tool.name), [
@@ -44,7 +44,7 @@ test('apply registers every tool and a cleanup effect', () => {
   ])
   const cleanup = fake.cleanup()
   assert.equal(typeof cleanup, 'function')
-  cleanup()
+  await cleanup()
 })
 
 test('settings validation fails loud on bad values', () => {

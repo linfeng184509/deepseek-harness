@@ -42,10 +42,6 @@
 
 从与 `code_map operation=control_flow` 相同的控制流报告生成测试骨架：每条分支边、循环进入/跳过、抛出路径各一例，`boundary` 再补比较边界与空/零输入。支持 TypeScript/JavaScript（vitest/jest）、Python（pytest）、Go、Rust；断言需补全并运行。
 
-### `change_effect`
-
-`git status` → 与 `HEAD` 的符号级 diff（added/removed/modified/moved/renamed）→ 调用这些声明的受影响文件。
-
 ### `goal_graph`
 
 - `write`：需求、验收标准、角色、交互、文件（含 `create`/`modify`/`delete`）、方法、依赖、有序任务。工具描述内嵌一个完整的最小合法图示例；字段名以示例为准。

@@ -155,7 +155,12 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
         }
       }
 
-      const graph = await store.read(sessionId)
+      let graph
+      try {
+        graph = await store.read(sessionId)
+      } catch (error) {
+        return { text: String(error?.message ?? error) }
+      }
       if (graph === undefined) return { text: 'No goal graph stored for this session. Use goal_graph write to create one.' }
       const validation = validateGraph(graph)
       if (validation.errors.length > 0) {
@@ -186,6 +191,7 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
               throw new Error(`goal_graph graph path must stay inside the workspace; received ${args.path}`)
             }
             svgPath = resolve(workspaceRoot, relativePath)
+            await indexFor(workspaceRoot).assertInsideWorkspace(svgPath, args.path)
           } else {
             svgPath = store.graphPathFor(sessionId, 'svg')
           }

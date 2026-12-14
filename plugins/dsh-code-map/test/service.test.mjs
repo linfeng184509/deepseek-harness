@@ -305,3 +305,48 @@ test('disabling tree persistence explains missing metrics and control flow', asy
     await workspace.cleanup()
   }
 })
+
+test('a focus request queued behind an in-flight pass runs its own pass', async () => {
+  const workspace = await makeWorkspace({ 'a.ts': 'export function a() { return 1 }\n' })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  const calls = []
+  index.runIndex = async options => {
+    calls.push(options)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    return { truncated: false, discoveryTruncated: false }
+  }
+  try {
+    const background = index.ensureIndexed({ budgetMs: 10 })
+    const foreground = index.ensureIndexed({ budgetMs: 10, focusFiles: ['a.ts'] })
+    await Promise.all([background, foreground])
+    assert.equal(calls.length, 2)
+    assert.deepEqual(calls[0], { budgetMs: 10 })
+    assert.deepEqual(calls[1], { budgetMs: 10, focusFiles: ['a.ts'] })
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
+
+test('dispose waits for the in-flight pass before closing the database', async () => {
+  const workspace = await makeWorkspace({ 'a.ts': 'export function a() { return 1 }\n' })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  let finished = false
+  index.runIndex = async () => {
+    await new Promise(resolve => setTimeout(resolve, 20))
+    finished = true
+    return { truncated: false, discoveryTruncated: false }
+  }
+  try {
+    const pending = index.ensureIndexed()
+    await index.dispose()
+    assert.equal(finished, true)
+    assert.equal(index.closed, true)
+    assert.equal(index.db, undefined)
+    await assert.rejects(() => index.ensureIndexed(), /closed/)
+    await pending.catch(() => undefined)
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
