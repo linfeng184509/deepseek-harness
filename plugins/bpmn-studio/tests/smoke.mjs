@@ -1,14 +1,48 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { inflateRawSync } from 'node:zlib'
 
 import { editModel, applyOps, normalizeModel } from '../src/model.js'
 import { evaluate } from '../src/validate.js'
 import { computeLayout } from '../src/layout.js'
 import { toBpmnXml } from '../src/bpmn.js'
 import { toRequirementMarkdown } from '../src/markdown.js'
+import { toWordDocument } from '../src/docx.js'
 import { listProcesses, readProcess, writeArtifacts } from '../src/files.js'
+
+function unzip(buffer) {
+  let eocd = -1
+  for (let index = buffer.length - 22; index >= 0; index -= 1) {
+    if (buffer.readUInt32LE(index) === 0x06054B50) {
+      eocd = index
+      break
+    }
+  }
+  assert.ok(eocd >= 0, 'docx must contain an end-of-central-directory record')
+  const count = buffer.readUInt16LE(eocd + 10)
+  const centralOffset = buffer.readUInt32LE(eocd + 16)
+  const entries = new Map()
+  let offset = centralOffset
+  for (let index = 0; index < count; index += 1) {
+    assert.equal(buffer.readUInt32LE(offset), 0x02014B50)
+    const method = buffer.readUInt16LE(offset + 10)
+    const compressedSize = buffer.readUInt32LE(offset + 20)
+    const nameLength = buffer.readUInt16LE(offset + 28)
+    const extraLength = buffer.readUInt16LE(offset + 30)
+    const commentLength = buffer.readUInt16LE(offset + 32)
+    const localOffset = buffer.readUInt32LE(offset + 42)
+    const name = buffer.subarray(offset + 46, offset + 46 + nameLength).toString('utf8')
+    const localNameLength = buffer.readUInt16LE(localOffset + 26)
+    const localExtraLength = buffer.readUInt16LE(localOffset + 28)
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength
+    const compressed = buffer.subarray(dataStart, dataStart + compressedSize)
+    entries.set(name, method === 8 ? inflateRawSync(compressed) : compressed)
+    offset += 46 + nameLength + extraLength + commentLength
+  }
+  return entries
+}
 
 const ops = [
   {
@@ -257,9 +291,36 @@ assert.ok(markdown.includes('单据字段'))
 assert.ok(markdown.includes('发票号'))
 assert.ok(!markdown.includes('undefined'))
 
+const docx = await toWordDocument(model, report, layout)
+assert.ok(Buffer.isBuffer(docx))
+assert.equal(docx.subarray(0, 2).toString(), 'PK')
+const docxEntries = unzip(docx)
+for (const name of ['[Content_Types].xml', '_rels/.rels', 'word/document.xml', 'word/styles.xml', 'word/settings.xml', 'word/footer1.xml', 'word/header1.xml', 'word/media/diagram.png', 'word/media/diagram.svg', 'word/_rels/document.xml.rels', 'docProps/core.xml', 'docProps/app.xml']) {
+  assert.ok(docxEntries.has(name), `missing docx entry ${name}`)
+}
+const wordDocument = docxEntries.get('word/document.xml').toString('utf8')
+assert.ok(wordDocument.includes('TOC \\o'))
+assert.ok(wordDocument.includes('<w:tbl>'))
+assert.ok(wordDocument.includes('<w:drawing>'))
+assert.ok(wordDocument.includes('rId5'))
+assert.ok(wordDocument.includes('rId6'))
+assert.ok(wordDocument.includes('业务流程总览'))
+assert.ok(wordDocument.includes('w:orient="landscape"'))
+assert.ok(wordDocument.includes('订单金额 &lt;= 5000 且库存充足'))
+assert.ok(wordDocument.includes('其他情况'))
+assert.ok(docxEntries.get('word/settings.xml').toString('utf8').includes('w:updateFields'))
+assert.ok(docxEntries.get('word/styles.xml').toString('utf8').includes('CoverBand'))
+assert.ok(wordDocument.includes('w:pgNumType w:start="1"'))
+assert.ok(wordDocument.includes('w:headerReference'))
+const wordFooter = docxEntries.get('word/footer1.xml').toString('utf8')
+assert.ok(wordFooter.includes('PAGE'))
+assert.ok(wordFooter.includes('NUMPAGES'))
+assert.equal(docxEntries.get('word/media/diagram.png').subarray(0, 4).toString('hex'), '89504e47')
+assert.ok(docxEntries.get('word/media/diagram.svg').toString('utf8').startsWith('<svg'))
+
 const dir = await mkdtemp(path.join(os.tmpdir(), 'bpmn-studio-'))
 try {
-  const files = await writeArtifacts(dir, model, xml, markdown)
+  const files = await writeArtifacts(dir, model, xml, markdown, docx)
   const restored = await readProcess(dir, model.id)
   assert.equal(restored.name, '订单履约')
   assert.equal(restored.nodes.length, model.nodes.length)
@@ -269,6 +330,8 @@ try {
   const listed = await listProcesses(dir)
   assert.deepEqual(listed.map(item => item.id), ['order-fulfillment'])
   assert.ok(files.bpmn.endsWith('order-fulfillment.bpmn'))
+  assert.ok(files.docx.endsWith('order-fulfillment.docx'))
+  assert.equal((await readFile(files.docx)).subarray(0, 2).toString(), 'PK')
 } finally {
   await rm(dir, { recursive: true, force: true })
 }
@@ -397,6 +460,6 @@ assert.equal(evaluate(migrated).stats.errors, 0)
 console.log('smoke ok')
 
 if (process.env.BPMN_SAMPLE_DIR) {
-  const sampleFiles = await writeArtifacts(process.env.BPMN_SAMPLE_DIR, model, xml, markdown)
+  const sampleFiles = await writeArtifacts(process.env.BPMN_SAMPLE_DIR, model, xml, markdown, docx)
   console.log('sample written:', sampleFiles)
 }

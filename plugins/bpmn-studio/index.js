@@ -1,7 +1,7 @@
 /**
  * Host half of the BPMN studio bundle: a process-requirement model the agent
  * maintains through `bpmn_edit` / `bpmn_inspect`, exported as BPMN 2.0 XML, JSON,
- * and a requirement document inside the Session working directory, plus the
+ * Markdown, and Word requirement documents inside the Session working directory, plus the
  * read-only Web route the BPMN panel renders from.
  */
 
@@ -11,6 +11,7 @@ import path from 'node:path'
 import { computeLayout } from './src/layout.js'
 import { toBpmnXml } from './src/bpmn.js'
 import { toRequirementMarkdown } from './src/markdown.js'
+import { toWordDocument } from './src/docx.js'
 import { editModel, normalizeModel } from './src/model.js'
 import { evaluate } from './src/validate.js'
 
@@ -156,7 +157,8 @@ async function editProcess(ctx, cwd, config, processId, ops, store) {
   const layout = computeLayout(model)
   const xml = toBpmnXml(model, layout)
   const markdown = toRequirementMarkdown(model, report, layout)
-  const files = await writeArtifacts(dir, model, xml, markdown)
+  const docx = await toWordDocument(model, report, layout)
+  const files = await writeArtifacts(dir, model, xml, markdown, docx)
   const value = {
     process: model.id,
     name: model.name,
@@ -175,6 +177,7 @@ function filesFor(dir, id) {
     json: path.join(dir, `${id}.json`),
     bpmn: path.join(dir, `${id}.bpmn`),
     markdown: path.join(dir, `${id}.md`),
+    docx: path.join(dir, `${id}.docx`),
   }
 }
 
@@ -256,6 +259,16 @@ function textResponse(res, value, contentType, filename) {
   res.end(value)
 }
 
+function binaryResponse(res, data, contentType, filename) {
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Cache-Control': 'no-store',
+    'Content-Disposition': `attachment; filename="${filename.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    'Content-Length': data.length,
+  })
+  res.end(data)
+}
+
 function registerRoutes(webCtx, store, resolveDir) {
   return webCtx.effect(() => webCtx.webServer.register({
     kind: 'exact',
@@ -311,6 +324,7 @@ function registerFileRoute(webCtx, store, resolveDir) {
         bpmn: ['application/xml; charset=utf-8', `${id}.bpmn`],
         md: ['text/markdown; charset=utf-8', `${id}.md`],
         json: ['application/json; charset=utf-8', `${id}.json`],
+        docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', `${id}.docx`],
       }
       const entry = types[format]
       if (entry === undefined) {
@@ -319,7 +333,8 @@ function registerFileRoute(webCtx, store, resolveDir) {
       }
       try {
         const file = path.join(dir, `${id}.${format}`)
-        textResponse(res, await fsp.readFile(file, 'utf8'), entry[0], entry[1])
+        if (format === 'docx') binaryResponse(res, await fsp.readFile(file), entry[0], entry[1])
+        else textResponse(res, await fsp.readFile(file, 'utf8'), entry[0], entry[1])
       } catch {
         res.writeHead(404).end()
       }

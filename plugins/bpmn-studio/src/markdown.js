@@ -258,6 +258,7 @@ export function toRequirementMarkdown(model, report, layout) {
   lines.push(`- \`${model.id}.bpmn\`：BPMN 2.0 模型，可用 bpmn.io / Camunda Modeler 打开。`)
   lines.push(`- \`${model.id}.json\`：流程模型源数据，供插件继续维护。`)
   lines.push(`- \`${model.id}.md\`：本文档。`)
+  lines.push(`- \`${model.id}.docx\`：Word 需求说明文档（含目录与页码）。`)
   lines.push('')
   return lines.join('\n')
 }

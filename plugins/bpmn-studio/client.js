@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
       exitFullscreen: 'Exit fullscreen',
       downloadBpmn: 'BPMN XML',
       downloadDoc: 'Requirement doc',
+      downloadWord: 'Word doc',
       running: 'Loading model…',
       error: 'The BPMN state route did not answer. Rebuild or re-enable the bundle, then refresh.',
       emptyTitle: 'No process model yet',
@@ -99,6 +100,7 @@ window.__ModuleLoader__.load({
       exitFullscreen: '退出全屏',
       downloadBpmn: 'BPMN XML',
       downloadDoc: '需求文档',
+      downloadWord: 'Word 文档',
       running: '正在读取模型…',
       error: '无法读取 BPMN 状态。请确认插件已启用，然后刷新页面。',
       emptyTitle: '还没有流程模型',
@@ -924,7 +926,8 @@ window.__ModuleLoader__.load({
               `${active.stats.nodes} ${t('nodes')} · ${active.stats.flows} ${t('flows')} · ${t('updated')} ${updatedLabel}`),
             h('span', { style: { flex: 1 } }),
             h('a', { href: `/bpmn-studio/file?id=${encodeURIComponent(active.id)}&format=bpmn${cwdQuery}`, download: `${active.id}.bpmn`, style: linkStyles }, t('downloadBpmn')),
-            h('a', { href: `/bpmn-studio/file?id=${encodeURIComponent(active.id)}&format=md${cwdQuery}`, download: `${active.id}.md`, style: linkStyles }, t('downloadDoc')))),
+            h('a', { href: `/bpmn-studio/file?id=${encodeURIComponent(active.id)}&format=md${cwdQuery}`, download: `${active.id}.md`, style: linkStyles }, t('downloadDoc')),
+            h('a', { href: `/bpmn-studio/file?id=${encodeURIComponent(active.id)}&format=docx${cwdQuery}`, download: `${active.id}.docx`, style: linkStyles }, t('downloadWord')))),
 
         h('div', { style: { flex: 1, minHeight: 0, display: 'flex' } },
           h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' } },
@@ -981,7 +984,7 @@ window.__ModuleLoader__.load({
                 h(RailSection, { title: `${t('next')} (${(active.issues || []).length})` }, h(GapList, { active, onSelect: selectNode, t })),
                 h(RailSection, { title: t('files') },
                   h('div', { style: { fontSize: 11, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' } },
-                    `${active.id}.bpmn · ${active.id}.md · ${active.id}.json`))))
+                    `${active.id}.bpmn · ${active.id}.md · ${active.id}.docx · ${active.id}.json`))))
             : null),
         fullscreen
           ? h('div', {

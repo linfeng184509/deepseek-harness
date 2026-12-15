@@ -70,6 +70,27 @@ async function callState(url) {
   })
 }
 
+async function callFile(url) {
+  const route = routes.find(entry => entry.path === '/bpmn-studio/file')
+  assert.ok(route, 'file route registered')
+  return new Promise((resolve, reject) => {
+    const response = {
+      writableEnded: false,
+      writeHead(status, headers) {
+        this.status = status
+        this.headers = headers
+        return this
+      },
+      end(body) {
+        this.body = body
+        this.writableEnded = true
+        resolve({ status: this.status, headers: this.headers, body: this.body })
+      },
+    }
+    Promise.resolve(route.handler({ url }, response)).catch(reject)
+  })
+}
+
 try {
   apply(ctx, {})
   assert.deepEqual(tools.map(tool => tool.name).sort(), ['bpmn_edit', 'bpmn_inspect'])
@@ -97,6 +118,7 @@ try {
   assert.equal(value.closed, true)
   assert.equal(value.stats.errors, 0)
   assert.ok(value.files.bpmn.endsWith('host-check.bpmn'))
+  assert.ok(value.files.docx.endsWith('host-check.docx'))
   assert.ok(path.resolve(value.files.bpmn).startsWith(path.resolve(dir)))
   const rendered = edit.output.render({ process: 'host-check' }, value)[0].text
   assert.match(rendered, /coverage/)
@@ -168,6 +190,10 @@ try {
   assert.equal(JSON.parse(cwdState.body).active.id, 'host-check')
   const badCwdState = await callState('/bpmn-studio/state?cwd=C%3A%5Cnot-a-registered-workspace')
   assert.equal(badCwdState.status, 500)
+  const docxFile = await callFile(`/bpmn-studio/file?id=host-check&format=docx&cwd=${encodeURIComponent(dir)}`)
+  assert.equal(docxFile.status, 200)
+  assert.ok(Buffer.isBuffer(docxFile.body))
+  assert.equal(docxFile.body.subarray(0, 2).toString(), 'PK')
 
   // Omitted fields survive a targeted update.
   const updated = await edit.execute({

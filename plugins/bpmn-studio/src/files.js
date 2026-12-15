@@ -55,23 +55,26 @@ export async function readProcess(dir, id) {
 }
 
 /**
- * Write the JSON, BPMN, and Markdown artifacts for one process.
+ * Write the JSON, BPMN, Markdown, and Word artifacts for one process.
  * @param dir - artifact directory.
  * @param model - normalized process document.
  * @param xml - BPMN 2.0 XML text.
  * @param markdown - requirement document text.
+ * @param docx - Word document bytes.
  * @returns absolute paths of the written files.
  */
-export async function writeArtifacts(dir, model, xml, markdown) {
+export async function writeArtifacts(dir, model, xml, markdown, docx) {
   await fs.mkdir(dir, { recursive: true })
   const jsonFile = fileFor(dir, model.id, 'json')
   const xmlFile = fileFor(dir, model.id, 'bpmn')
   const mdFile = fileFor(dir, model.id, 'md')
+  const docxFile = fileFor(dir, model.id, 'docx')
   const json = `${JSON.stringify(model, null, 2)}\n`
   await fs.writeFile(jsonFile, json, 'utf8')
   await fs.writeFile(xmlFile, xml, 'utf8')
   await fs.writeFile(mdFile, markdown, 'utf8')
-  return { json: jsonFile, bpmn: xmlFile, markdown: mdFile }
+  if (docx !== undefined) await fs.writeFile(docxFile, docx)
+  return { json: jsonFile, bpmn: xmlFile, markdown: mdFile, ...(docx === undefined ? {} : { docx: docxFile }) }
 }
 
 /**
