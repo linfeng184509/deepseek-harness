@@ -11,6 +11,8 @@ window.__ModuleLoader__.load({
       title: 'BPMN studio',
       subtitle: 'One diagram per business scenario: departments, positions, roles, and platforms collaborating with forms, routing, and node rules.',
       refresh: 'Refresh',
+      fullscreen: 'Fullscreen',
+      exitFullscreen: 'Exit fullscreen',
       downloadBpmn: 'BPMN XML',
       downloadDoc: 'Requirement doc',
       running: 'Loading model…',
@@ -93,6 +95,8 @@ window.__ModuleLoader__.load({
       title: 'BPMN 流程建模',
       subtitle: '每个业务场景一张流程图：部门、职位、角色在不同平台上协作，含表单、条件路由与节点业务规则。',
       refresh: '刷新',
+      fullscreen: '全屏',
+      exitFullscreen: '退出全屏',
       downloadBpmn: 'BPMN XML',
       downloadDoc: '需求文档',
       running: '正在读取模型…',
@@ -461,19 +465,20 @@ window.__ModuleLoader__.load({
           }, String(node.ruleCount))) : null)
     }
 
-    function Diagram({ active, selectedId, onSelect, t, zoom }) {
+    function Diagram({ active, selectedId, onSelect, t, zoom, offsetX = 0 }) {
       const layout = active.layout
       const model = active.model
       const platformColors = platformColorMap(model.platforms || [])
-      const width = Math.round(layout.width * zoom)
+      const contentWidth = layout.width - offsetX
+      const width = Math.round(contentWidth * zoom)
       const height = Math.round(layout.height * zoom)
       return h('svg', {
         width,
         height,
-        viewBox: `0 0 ${layout.width} ${layout.height}`,
+        viewBox: `${offsetX} 0 ${contentWidth} ${layout.height}`,
         role: 'img',
         'aria-label': `${active.name} BPMN diagram`,
-        style: { display: 'block', minWidth: '100%', background: 'var(--dsw-alias-bg-base)' },
+        style: { display: 'block', background: 'var(--dsw-alias-bg-base)' },
       },
       h('defs', null,
         h('marker', {
@@ -542,6 +547,55 @@ window.__ModuleLoader__.load({
         t,
         platformColors,
       })))
+    }
+
+    function DiagramViewport({ active, selectedId, onSelect, t, zoom }) {
+      const layout = active.layout
+      const headerWidth = layout.headerWidth || 190
+      const scaledHeaderWidth = Math.round(headerWidth * zoom)
+      const scaledHeight = Math.round(layout.height * zoom)
+      return h('div', {
+        style: {
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          overflow: 'auto',
+          background: 'var(--dsw-alias-bg-base)',
+        },
+      },
+      h('div', {
+        style: {
+          display: 'flex',
+          alignItems: 'flex-start',
+          width: Math.round(layout.width * zoom),
+          height: scaledHeight,
+        },
+      },
+      h('div', {
+        style: {
+          position: 'sticky',
+          left: 0,
+          zIndex: 2,
+          flex: 'none',
+          width: scaledHeaderWidth,
+          height: scaledHeight,
+          background: 'var(--dsw-alias-bg-base)',
+        },
+      },
+      h('svg', {
+        width: scaledHeaderWidth,
+        height: scaledHeight,
+        viewBox: `0 0 ${headerWidth} ${layout.height}`,
+        style: { display: 'block' },
+      }, (layout.lanes || []).map(lane => h(LaneLabel, { key: 'lane-header-' + lane.key, lane, width: headerWidth })))),
+      h('div', {
+        style: {
+          flex: 'none',
+          width: Math.round((layout.width - headerWidth) * zoom),
+          height: scaledHeight,
+        },
+      },
+      h(Diagram, { active, selectedId, onSelect, t, zoom, offsetX: headerWidth }))))
     }
 
     function SeverityDot({ severity }) {
@@ -818,9 +872,18 @@ window.__ModuleLoader__.load({
       const [processId, setProcessId] = React.useState('')
       const [zoom, setZoom] = React.useState(1)
       const [tab, setTab] = React.useState('diagram')
+      const [fullscreen, setFullscreen] = React.useState(false)
       const { state, error } = useBpmnState(reloadKey, processId, cwd)
       const active = state && state.active
       const onReload = () => setReloadKey(value => value + 1)
+      React.useEffect(() => {
+        if (!fullscreen) return undefined
+        const onKeyDown = event => {
+          if (event.key === 'Escape') setFullscreen(false)
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [fullscreen])
       const coverageColor = !active ? 'var(--dsw-alias-label-tertiary)'
         : active.coverage >= 85 ? 'var(--dsw-alias-state-success-primary)'
           : active.coverage >= 60 ? 'var(--dsw-alias-state-warn-primary)'
@@ -884,13 +947,14 @@ window.__ModuleLoader__.load({
               }, key === 'diagram' ? t('diagram') : `${t('gaps')} (${(active.issues || []).length})`)),
               h('span', { style: { flex: 1 } }),
               tab === 'diagram' ? h('div', { style: { display: 'flex', gap: 4 } },
+                h(ToolbarButton, { label: t('fullscreen'), onClick: () => setFullscreen(true) }),
                 h(ToolbarButton, { label: '−', title: t('zoomOut'), onClick: () => setZoom(value => Math.max(0.5, Math.round((value - 0.1) * 10) / 10)) }),
                 h(ToolbarButton, { label: '100%', title: t('zoomIn'), onClick: () => setZoom(1) }),
                 h(ToolbarButton, { label: '+', title: t('zoomIn'), onClick: () => setZoom(value => Math.min(1.6, Math.round((value + 0.1) * 10) / 10)) })) : null),
-            h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', background: 'var(--dsw-alias-bg-base)' } },
-              tab === 'diagram'
-                ? h(Diagram, { active, selectedId: selected, onSelect: selectNode, t, zoom })
-                : h('div', { style: { padding: 16, maxWidth: 760 } }, h(GapList, { active, onSelect: selectNode, t })))),
+            tab === 'diagram'
+              ? h(DiagramViewport, { active, selectedId: selected, onSelect: selectNode, t, zoom })
+              : h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', background: 'var(--dsw-alias-bg-base)' } },
+                h('div', { style: { padding: 16, maxWidth: 760 } }, h(GapList, { active, onSelect: selectNode, t })))),
           wide || selected
             ? h('aside', {
               style: {
@@ -918,7 +982,41 @@ window.__ModuleLoader__.load({
                 h(RailSection, { title: t('files') },
                   h('div', { style: { fontSize: 11, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' } },
                     `${active.id}.bpmn · ${active.id}.md · ${active.id}.json`))))
-            : null))
+            : null),
+        fullscreen
+          ? h('div', {
+            role: 'dialog',
+            'aria-modal': true,
+            'aria-label': active.name,
+            style: {
+              position: 'fixed',
+              inset: 0,
+              zIndex: 1000,
+              display: 'flex',
+              flexDirection: 'column',
+              minWidth: 0,
+              minHeight: 0,
+              background: 'var(--dsw-alias-bg-base)',
+              color: 'var(--dsw-alias-label-primary)',
+            },
+          },
+          h('div', { style: { flex: 'none', display: 'flex', alignItems: 'center', gap: 8, padding: '12px 16px', borderBottom: '1px solid var(--dsw-alias-border-l1)' } },
+            h('div', { style: { flex: 1, minWidth: 0 } },
+              h('div', { style: { fontSize: 14, lineHeight: '20px', fontWeight: 600, overflowWrap: 'anywhere' } }, active.name),
+              h('div', { style: { fontSize: 11, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' } },
+                `${active.stats.nodes} ${t('nodes')} · ${active.stats.flows} ${t('flows')}`)),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+              h(ToolbarButton, { label: '−', title: t('zoomOut'), onClick: () => setZoom(value => Math.max(0.5, Math.round((value - 0.1) * 10) / 10)) }),
+              h(ToolbarButton, { label: '100%', title: t('zoomIn'), onClick: () => setZoom(1) }),
+              h(ToolbarButton, { label: '+', title: t('zoomIn'), onClick: () => setZoom(value => Math.min(1.6, Math.round((value + 0.1) * 10) / 10)) }),
+              h(ToolbarButton, { label: t('exitFullscreen'), onClick: () => setFullscreen(false) }))),
+          h('div', { style: { flex: 1, minHeight: 0, display: 'flex' } },
+            h(DiagramViewport, { active, selectedId: selected, onSelect: selectNode, t, zoom }),
+            selected
+              ? h('aside', { style: { flex: 'none', width: 320, maxWidth: '40vw', overflow: 'auto', borderLeft: '1px solid var(--dsw-alias-border-l1)', padding: 16, background: 'var(--dsw-alias-bg-base)' } },
+                h(NodeDetail, { active, nodeId: selected, onClose: () => setSelectedId(null), t }))
+              : null))
+          : null)
     }
 
     const pageStyles = {

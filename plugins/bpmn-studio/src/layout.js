@@ -455,6 +455,7 @@ export function computeLayout(model) {
   return {
     width: Math.ceil(width),
     height: Math.ceil(height),
+    headerWidth: PAD_X,
     laneHeader: LANE_HEADER,
     nodes: [...placed.values()].sort((a, b) => a.x - b.x || a.y - b.y),
     lanes,
