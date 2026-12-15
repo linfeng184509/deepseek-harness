@@ -16,7 +16,7 @@ import { parseSource } from './treesitter.js'
 import { extractFileFacts } from './extract.js'
 import { diffSymbols } from './node-diff.js'
 import { renderConsistencyReport } from './tool.js'
-import { workspaceRelative } from './service.js'
+import { indexTruncationNote, workspaceRelative } from './service.js'
 
 const run = promisify(execFile)
 const SOURCE_PATTERN = new RegExp(`\\.(?:${SOURCE_EXTENSIONS.map(ext => ext.slice(1)).join('|')})$`)
@@ -39,7 +39,7 @@ function describeGitFailure(error) {
  * Parse `git status --porcelain=v1 -z --untracked-files=all` output.
  * Rename/copy entries carry the source path in the next NUL-separated field.
  * @param {string} output NUL-separated status output.
- * @returns {{status: string, path: string}[]} Changed source files.
+ * @returns {{status: string, path: string, from?: string}[]} Changed source files.
  */
 function parsePorcelain(output) {
   const fields = output.split('\0')
@@ -49,10 +49,14 @@ function parsePorcelain(output) {
     if (entry.length < 4) continue
     const rawStatus = entry.slice(0, 2)
     const path = entry.slice(3)
-    if (rawStatus[0] === 'R' || rawStatus[0] === 'C' || rawStatus[1] === 'R' || rawStatus[1] === 'C') index++
+    let from
+    if (rawStatus[0] === 'R' || rawStatus[0] === 'C' || rawStatus[1] === 'R' || rawStatus[1] === 'C') {
+      from = fields[index + 1]
+      index++
+    }
     if (!SOURCE_PATTERN.test(path)) continue
     const status = rawStatus.trim()
-    changed.push({ status: status === '' ? 'M' : status, path })
+    changed.push({ status: status === '' ? 'M' : status, path, ...(from === undefined ? {} : { from }) })
   }
   return changed
 }
@@ -123,7 +127,8 @@ export function createChangeEffectTool({ ctx, indexFor }) {
         : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
       if (workspaceRoot === undefined) throw new Error('change_effect requires a session workspace directory')
       const index = indexFor(workspaceRoot)
-      await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs })
+      const stats = await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs })
+      const indexNote = indexTruncationNote(stats, index.settings)
       const pathspec = typeof args.path === 'string' && args.path !== '' ? workspaceRelative(workspaceRoot, args.path) : undefined
       if (pathspec !== undefined && (pathspec === '..' || pathspec.startsWith('../') || isAbsolute(pathspec))) {
         throw new Error(`change_effect path must stay inside the workspace; received ${args.path}`)
@@ -159,13 +164,14 @@ export function createChangeEffectTool({ ctx, indexFor }) {
       }
       for (const change of changed) {
         const deleted = change.status === 'D'
+        const baselinePath = change.from ?? change.path
         let baselineSource
         let baselineSymbols
         if (!change.status.includes('A')) {
-          baselineSource = await run('git', ['show', `HEAD:${change.path}`], { cwd: workspaceRoot, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })
+          baselineSource = await run('git', ['show', `HEAD:${baselinePath}`], { cwd: workspaceRoot, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })
             .then(result => result.stdout)
             .catch(() => undefined)
-          if (baselineSource !== undefined) baselineSymbols = await symbolsOf(change.path, baselineSource)
+          if (baselineSource !== undefined) baselineSymbols = await symbolsOf(baselinePath, baselineSource)
         }
         let currentSource
         let currentSymbols
@@ -236,7 +242,7 @@ export function createChangeEffectTool({ ctx, indexFor }) {
       if (consistency.violations.length > 0 || consistency.errors.length > 0) {
         output.push('', renderConsistencyReport(consistency))
       }
-      return output.join('\n')
+      return output.join('\n') + indexNote
     },
   }
 }

@@ -46,7 +46,7 @@ description: "从 o143code code-map 子系统移植到 DeepSeek Harness 的 tree
 
 ### `generate_tests`
 
-从与 `code_map operation=control_flow` 相同的控制流报告生成测试骨架：每条分支边、循环进入/跳过、抛出路径各一例，`boundary` 再补比较边界与空/零输入。支持 TypeScript/JavaScript（vitest 或 jest）、Python（pytest）、Go、Rust。只生成起始代码，断言需要补全并运行。
+从与 `code_map operation=control_flow` 相同的控制流报告生成测试骨架：每条分支边、循环进入/跳过、抛出路径各一例，`boundary` 再补比较边界与空/零输入。支持 TypeScript/JavaScript（vitest 或 jest）、Python（pytest）、Go、Rust。骨架可编译但默认以 TODO 失败，断言需要补全并运行。
 
 ### `goal_graph`
 
@@ -57,7 +57,7 @@ description: "从 o143code code-map 子系统移植到 DeepSeek Harness 的 tree
 - `check`：闭合性（角色有载体、交互有方法、AC 全覆盖、建/删文件有任务、依赖无环）。
 - `plan`：按依赖排序的执行计划；删除排在最后并按反向依赖顺序。
 - `graph`：渲染目标图。`format=mermaid|svg|both`（默认 `both`）：`mermaid` 返回流程图文本；`svg` 写出可直接打开的 SVG 图并返回路径；`both` 两者都给。`path` 可指定工作区内的输出路径（默认写到 code-map 状态目录）。配色：建=绿、改=琥珀、删=红。**对话内联渲染**：结果同时携带 `presentationMeta.graph`，客户端的 `goal_graph` 卡片会直接画出目标图（无需 Mermaid 运行时、无需打开文件）；`verify` 结果还会在卡片上显示 verified / mismatch / not_started。
-- `verify`：索引 + AST 校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾，如方法在不同载体下）。文件须已索引（`delete` 除外）、角色载体须是 class/interface、方法须在其载体下存在、删除目标须已从磁盘与索引消失、共享交互的角色之间须有调用路径。`write` 记录每个文件写入时是否已存在，故 `create` 标在已有文件上会判 mismatch。仅全部 ok 才 verified；verified 图 + 通过测试才是完成证据。
+- `verify`：索引 + AST 校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾，如方法在不同载体下）。源码文件须已索引（`delete` 除外），非源码文件按磁盘存在性校验；角色载体可以是 class/interface/function/method，方法须在其载体下存在，删除目标须已从磁盘与索引消失，共享交互的角色之间须有调用路径。`write` 记录每个文件写入时是否已在磁盘上存在，故 `create` 标在已有文件上会判 mismatch。仅全部 ok 才 verified；verified 图 + 通过测试才是完成证据。
 
 **Code agent** 预设在此之上实现原 code agent 的闭环：需求澄清 → 写目标图并 check → 独立计划复审 → 计划模式呈现 → `goal_graph plan` → 按依赖顺序实现图节点 → `goal_graph verify` → 项目测试 → 独立复审 → `goal_graph graph` 可视化汇报。完成证据 = 目标图 verified + 测试通过。
 
@@ -126,6 +126,7 @@ TypeScript、TSX、JavaScript/JSX、Python、Go、Rust、Java、Kotlin、C、C++
 - 解析边在宿主进程内同步执行：大仓库首轮索引或全量重解可能阻塞会话数秒；普通编辑只重解被编辑的文件。
 - 外部包符号只 upsert、不做回收，表会随工作区内不同 `package.symbol` 组合增长。
 - 跨文件解析顺序为：同文件 → carrier → import 作用域 → 全库唯一；同名多候选时不连边。
+- import 表覆盖 TypeScript/JavaScript、Python、Go、Rust、Java、Kotlin、PHP；继承边覆盖 TS/JS、Python、Java、Kotlin、Ruby、PHP、C++。Ruby 的 `require`、C/C++ 的 `#include` 以及 Bash/PowerShell 的 `source` 不进入 import 作用域。
 - 只索引模块级变量/常量；函数内局部变量不进入符号表。
 - 命名包导入建包外部边（版本以 `package@version` 标注）；无法归属的裸调用记为 `<global>`。仅当工作区有可识别清单（package.json/pyproject/go.mod/Cargo.toml/pom/gradle）时才按声明过滤；无清单时保留全部外部边。
 - 测试/fixture 的调用边默认跳过（`indexTestCalls: false`），但保留其符号。

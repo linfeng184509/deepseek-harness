@@ -637,6 +637,27 @@ function extractJavaImport(node, imports) {
   if (last !== undefined && last !== '' && last !== '*') imports.set(last, name)
 }
 
+/** @param {any} node tree-sitter node. @param {Map<string,string>} imports */
+function extractKotlinImport(node, imports) {
+  const match = node.text.match(/^import\s+([A-Za-z_][\w.]*)(?:\s+as\s+([A-Za-z_]\w*))?/)
+  if (match === null) return
+  const source = match[1]
+  const local = match[2] ?? source.split('.').pop()
+  if (local !== undefined && local !== '') imports.set(local, source)
+}
+
+/** @param {any} node tree-sitter node. @param {Map<string,string>} imports */
+function extractPhpImport(node, imports) {
+  for (const clause of namedChildren(node)) {
+    if (clause.type !== 'namespace_use_clause') continue
+    const match = clause.text.match(/^\s*(?:(?:function|const)\s+)?\\?([A-Za-z_][\w\\]*)(?:\s+as\s+([A-Za-z_]\w*))?/)
+    if (match === null) continue
+    const source = match[1]
+    const local = match[2] ?? source.split('\\').pop()
+    if (local !== undefined && local !== '') imports.set(local, source)
+  }
+}
+
 /**
  * Collect import bindings for one file.
  * @param {any} root Root node.
@@ -656,6 +677,10 @@ export function extractImports(root, languageId) {
       if (node.type === 'use_declaration') extractRustImport(node, imports)
     } else if (languageId === 'java') {
       if (node.type === 'import_declaration') extractJavaImport(node, imports)
+    } else if (languageId === 'kotlin') {
+      if (node.type === 'import_header') extractKotlinImport(node, imports)
+    } else if (languageId === 'php') {
+      if (node.type === 'namespace_use_declaration') extractPhpImport(node, imports)
     }
     for (const child of children(node)) walk(child)
   }
@@ -715,6 +740,63 @@ function heritageNames(node, languageId) {
         out.push({ name: child.text, kind: 'implements' })
       }
     }
+    return out
+  }
+  if (languageId === 'kotlin') {
+    const specs = children(node).filter(child => child.type === 'delegation_specifier')
+    for (const [index, spec] of specs.entries()) {
+      const text = spec.text.split(/\s+by\s+/)[0]
+      const raw = text.replace(/<[^>]*>/g, '').split('(')[0].trim()
+      const name = raw.split('.').pop()
+      if (name !== undefined && /^[A-Za-z_]\w*$/.test(name)) {
+        out.push({ name, kind: index === 0 ? 'extends' : 'implements' })
+      }
+    }
+    return out
+  }
+  if (languageId === 'ruby') {
+    const superclass = children(node).find(child => child.type === 'superclass')
+    if (superclass !== undefined) {
+      const name = superclass.text.replace(/^<\s*/, '').split('::').pop()
+      if (name !== undefined && /^[A-Za-z_]\w*$/.test(name)) out.push({ name, kind: 'extends' })
+    }
+    return out
+  }
+  if (languageId === 'php') {
+    for (const clause of children(node)) {
+      if (clause.type === 'base_clause') {
+        const match = clause.text.match(/extends\s+(.+)/)
+        if (match !== null) {
+          for (const part of match[1].split(',')) {
+            const name = part.trim().split('\\').pop()
+            if (name !== undefined && /^[A-Za-z_]\w*$/.test(name)) out.push({ name, kind: 'extends' })
+          }
+        }
+      } else if (clause.type === 'class_interface_clause') {
+        const match = clause.text.match(/implements\s+(.+)/)
+        if (match !== null) {
+          for (const part of match[1].split(',')) {
+            const name = part.trim().split('\\').pop()
+            if (name !== undefined && /^[A-Za-z_]\w*$/.test(name)) out.push({ name, kind: 'implements' })
+          }
+        }
+      }
+    }
+    return out
+  }
+  if (languageId === 'cpp') {
+    const clause = children(node).find(child => child.type === 'base_class_clause')
+    if (clause !== undefined) {
+      for (const part of clause.text.replace(/^:\s*/, '').split(',')) {
+        const cleaned = part
+          .replace(/\b(?:public|private|protected|virtual)\b/g, '')
+          .replace(/<[^>]*>/g, '')
+          .trim()
+        const name = cleaned.split('::').pop()
+        if (name !== undefined && /^[A-Za-z_]\w*$/.test(name)) out.push({ name, kind: 'extends' })
+      }
+    }
+    return out
   }
   return out
 }

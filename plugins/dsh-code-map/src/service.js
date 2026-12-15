@@ -78,8 +78,10 @@ const IGNORED_DIRECTORIES = new Set([
   '.o143code',
   '.idea',
   '.vscode',
-  'vendor',
-  'bin',
+  '.yarn',
+  '.svelte-kit',
+  '.angular',
+  '.parcel-cache',
   'obj',
   'logs',
   'tmp',
@@ -105,6 +107,23 @@ export const DEFAULT_SETTINGS = Object.freeze({
   persistTrees: true,
   watchFs: true,
 })
+
+/**
+ * Render notes for an index pass that stopped before covering the workspace.
+ * @param {object | undefined} stats Result from `ensureIndexed`.
+ * @param {{maxFiles?: number}} settings Index settings.
+ * @returns {string} Empty string, or one note per truncation cause.
+ */
+export function indexTruncationNote(stats, settings) {
+  const notes = []
+  if (stats?.truncated === true) {
+    notes.push(`Index note: parsing paused after ${stats.durationMs}ms with ${stats.parsed} file(s) updated; background indexing continues.`)
+  }
+  if (stats?.discoveryTruncated === true) {
+    notes.push(`Index note: discovery stopped at maxFiles=${settings.maxFiles}; files past the cap are not indexed. Raise maxFiles or add excludes to index the rest of the workspace.`)
+  }
+  return notes.length === 0 ? '' : `\n\n${notes.join('\n\n')}`
+}
 
 const TEST_SEGMENTS = new Set([
   'test',
@@ -181,10 +200,13 @@ export class WorkspaceCodeMap {
     this.db = undefined
     /** @type {Promise<object> | undefined} */
     this.pending = undefined
+    /** Monotonic counter bumped whenever indexed content changes. */
+    this.indexRevision = 0
   }
 
   /** Open the database lazily. */
   store() {
+    if (this.closed === true) throw new Error('code-map: workspace index is closed')
     this.db ??= openStore(this.dbPath)
     return this.db
   }
@@ -206,12 +228,13 @@ export class WorkspaceCodeMap {
    */
   async dispose() {
     this.stopTimers()
-    this.closed = true
+    this.disposing = true
     if (this.pending !== undefined) {
       await this.pending.catch(() => {
         // A failed pass has already reported its error; teardown still closes.
       })
     }
+    this.closed = true
     if (this.db !== undefined) {
       this.db.close()
       this.db = undefined
@@ -239,7 +262,7 @@ export class WorkspaceCodeMap {
    * @returns {void}
    */
   noteObserved(file) {
-    if (this.closed || this.settings.watchFs !== true) return
+    if (this.closed || this.disposing || this.settings.watchFs !== true) return
     this.pendingReindex ??= new Set()
     this.pendingReindex.add(file)
     if (this.reindexTimer !== undefined) return
@@ -269,7 +292,7 @@ export class WorkspaceCodeMap {
    * @returns {void}
    */
   scheduleBackground(delayMs = 100) {
-    if (this.closed || this.backgroundTimer !== undefined) return
+    if (this.closed || this.disposing || this.backgroundTimer !== undefined) return
     this.backgroundTimer = setTimeout(() => {
       this.backgroundTimer = undefined
       if (this.closed) return
@@ -290,7 +313,7 @@ export class WorkspaceCodeMap {
    * @returns {Promise<object>} Index statistics.
    */
   ensureIndexed(options = {}) {
-    if (this.closed) return Promise.reject(new Error('code-map: workspace index is closed'))
+    if (this.closed || this.disposing) return Promise.reject(new Error('code-map: workspace index is closed'))
     if (this.pending !== undefined) {
       const followUp = options.force === true || (options.focusFiles?.length ?? 0) > 0
       if (!followUp) return this.pending
@@ -310,16 +333,18 @@ export class WorkspaceCodeMap {
    * @returns {Promise<object>} Index statistics.
    */
   async runIndex(options = {}) {
-    if (this.closed) throw new Error('code-map: workspace index is closed')
+    if (this.closed || this.disposing) throw new Error('code-map: workspace index is closed')
     const started = Date.now()
     const budgetMs = options.budgetMs ?? this.settings.indexBudgetMs
     const db = this.store()
+    let indexChanged = false
     // A grammar or tree-format change invalidates stored generations: drop the
     // indexed tables so the next run rebuilds from source.
     const fingerprint = parserSetFingerprint()
     if (readMeta(db, 'parser_set') !== fingerprint) {
       resetIndexedTables(db)
       writeMeta(db, 'parser_set', fingerprint)
+      indexChanged = true
     }
     // A crash between committing symbols and resolving edges would otherwise
     // leave the calls table stale forever (every file then looks unchanged).
@@ -441,6 +466,9 @@ export class WorkspaceCodeMap {
       const fullResolve = options.force === true || needsFullResolve || removed > 0 || structureChanged
       this.resolveGraph(fullResolve || parsedFiles.length === 0 ? undefined : parsedFiles)
     }
+    if (indexChanged || parsed > 0 || removed > 0 || options.force === true || needsFullResolve || structureChanged) {
+      this.indexRevision++
+    }
     writeMeta(db, 'pending_resolution', '0')
     writeMeta(db, 'last_indexed_at', String(Date.now()))
     const summary = counts(db)
@@ -495,9 +523,10 @@ export class WorkspaceCodeMap {
     })
     if (files === undefined) replaceCalls(db, resolved)
     else replaceCallsForFiles(db, files, resolved)
-    if (resolved.ambiguities.length > 0) {
-      writeMeta(db, 'last_ambiguities', JSON.stringify(resolved.ambiguities.slice(0, 50)))
-    }
+    writeMeta(db, 'last_ambiguities', JSON.stringify(resolved.ambiguities.slice(0, 50)))
+    writeMeta(db, 'last_ambiguities_count', String(resolved.ambiguities.length))
+    writeMeta(db, 'last_unresolved', JSON.stringify((resolved.unresolved ?? []).slice(0, 50)))
+    writeMeta(db, 'last_unresolved_count', String((resolved.unresolved ?? []).length))
   }
 
   /**
@@ -530,7 +559,6 @@ export class WorkspaceCodeMap {
           this.discoveryTruncated = true
           break
         }
-        if (entry.name.startsWith('.')) continue
         const absolute = join(directory, entry.name)
         const rel = relative(this.workspaceRoot, absolute).replaceAll(sep, '/')
         if (excludes.some(prefix => rel === prefix || rel.startsWith(`${prefix}/`))) continue
@@ -1142,13 +1170,19 @@ export class WorkspaceCodeMap {
    * @returns {object} Domain index.
    */
   domainIndex() {
-    const revision = counts(this.store())
-    const key = `${revision.files}:${revision.symbols}:${revision.edges}`
+    let overridesText = ''
+    try {
+      overridesText = readFileSync(join(this.workspaceRoot, '.o143code', 'domains.json'), 'utf8')
+    } catch {
+      overridesText = ''
+    }
+    const overrideKey = createHash('md5').update(overridesText).digest('hex')
+    const key = `${this.indexRevision}:${overrideKey}`
     if (this.domainCache?.key === key) return this.domainCache.value
     const db = this.store()
     let overrides
     try {
-      overrides = JSON.parse(readFileSync(join(this.workspaceRoot, '.o143code', 'domains.json'), 'utf8'))
+      overrides = overridesText === '' ? undefined : JSON.parse(overridesText)
     } catch {
       overrides = undefined
     }
@@ -1337,6 +1371,7 @@ export class WorkspaceCodeMap {
       symbols: domain.symbols,
       dependencies: domain.dependencies,
     }))
+    map.domainsTruncated = domainIndex.domains.length > 40
     map.index = counts(this.store())
     if (typeof options.search === 'string' && options.search !== '') {
       const matches = this.findSymbols(options.search, { substring: true })
@@ -1610,9 +1645,11 @@ export class WorkspaceCodeMap {
     for (const file of files) {
       if (file.toLowerCase().includes(lower)) matched.add(file)
     }
-    const rows = db.prepare('SELECT DISTINCT file FROM symbols WHERE package IS NULL AND LOWER(name) LIKE ? LIMIT 400').all(`%${lower}%`)
-    for (const row of rows) if (row.file !== null) matched.add(String(row.file))
+    const rows = db.prepare('SELECT DISTINCT file FROM symbols WHERE package IS NULL AND LOWER(name) LIKE ? LIMIT 401').all(`%${lower}%`)
+    const symbolQueryTruncated = rows.length > 400
+    for (const row of rows.slice(0, 400)) if (row.file !== null) matched.add(String(row.file))
     const selected = [...matched].slice(0, 60)
+    const filesTruncated = matched.size > selected.length
     const selectedSet = new Set(selected)
     const adjacency = new Map(selected.map(file => [file, new Set()]))
     const incoming = new Map()
@@ -1651,7 +1688,15 @@ export class WorkspaceCodeMap {
         mermaid,
       })
     }
-    return { keyword, direction: options.direction ?? 'TD', processes, skippedFiles: [] }
+    return {
+      keyword,
+      direction: options.direction ?? 'TD',
+      processes,
+      skippedFiles: [],
+      matchedFiles: matched.size,
+      selectedFiles: selected.length,
+      truncated: filesTruncated || symbolQueryTruncated,
+    }
   }
 
   /**
@@ -1660,10 +1705,24 @@ export class WorkspaceCodeMap {
    */
   stats() {
     const db = this.store()
+    const readList = key => {
+      try {
+        const value = JSON.parse(readMeta(db, key) ?? '[]')
+        return Array.isArray(value) ? value : []
+      } catch {
+        return []
+      }
+    }
+    const ambiguities = readList('last_ambiguities')
+    const unresolved = readList('last_unresolved')
     return {
       ...counts(db),
       lastIndexedAt: Number(readMeta(db, 'last_indexed_at') ?? 0),
       discoveryTruncated: this.discoveryTruncated === true,
+      ambiguities: Number(readMeta(db, 'last_ambiguities_count') ?? ambiguities.length),
+      unresolvedCalls: Number(readMeta(db, 'last_unresolved_count') ?? unresolved.length),
+      ambiguitySamples: ambiguities.slice(0, 10),
+      unresolvedSamples: unresolved.slice(0, 10),
     }
   }
 }

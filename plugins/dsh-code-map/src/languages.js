@@ -56,7 +56,7 @@ export const LANGUAGES = Object.freeze([
   },
   {
     id: 'python',
-    extensions: ['.py'],
+    extensions: ['.py', '.pyi'],
     asset: 'tree-sitter-python.wasm',
     functionTypes: ['function_definition'],
     containerTypes: ['class_definition'],
@@ -111,7 +111,7 @@ export const LANGUAGES = Object.freeze([
   },
   {
     id: 'powershell',
-    extensions: ['.powershell', '.ps1'],
+    extensions: ['.powershell', '.ps1', '.psm1', '.psd1'],
     asset: 'tree-sitter-powershell.wasm',
     functionTypes: ['function_statement'],
     containerTypes: [],
@@ -133,7 +133,7 @@ export const LANGUAGES = Object.freeze([
   },
   {
     id: 'c',
-    extensions: ['.c', '.h'],
+    extensions: ['.c'],
     asset: 'tree-sitter-c.wasm',
     functionTypes: ['function_definition'],
     containerTypes: ['struct_specifier', 'union_specifier', 'enum_specifier', 'type_definition'],
@@ -144,7 +144,7 @@ export const LANGUAGES = Object.freeze([
   },
   {
     id: 'cpp',
-    extensions: ['.cc', '.cpp', '.hpp', '.cxx', '.hh'],
+    extensions: ['.cc', '.cpp', '.hpp', '.cxx', '.hh', '.h'],
     asset: 'tree-sitter-cpp.wasm',
     functionTypes: ['function_definition'],
     containerTypes: ['class_specifier', 'struct_specifier', 'namespace_definition', 'enum_specifier', 'template_declaration'],
@@ -155,7 +155,7 @@ export const LANGUAGES = Object.freeze([
   },
   {
     id: 'ruby',
-    extensions: ['.rb'],
+    extensions: ['.rb', '.rake'],
     asset: 'tree-sitter-ruby.wasm',
     functionTypes: ['method', 'singleton_method'],
     containerTypes: ['class', 'module'],
@@ -166,7 +166,7 @@ export const LANGUAGES = Object.freeze([
   },
   {
     id: 'php',
-    extensions: ['.php'],
+    extensions: ['.php', '.phtml'],
     asset: 'tree-sitter-php.wasm',
     functionTypes: ['function_definition', 'method_declaration'],
     containerTypes: ['class_declaration', 'trait_declaration'],

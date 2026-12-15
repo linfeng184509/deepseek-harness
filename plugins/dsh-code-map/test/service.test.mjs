@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { WorkspaceCodeMap, isTestPath } from '../src/service.js'
+import { defaultDbPath } from '../src/store.js'
 import { SAMPLE_FILES, makeWorkspace } from './helpers.mjs'
 
 async function withIndex(run) {
@@ -334,6 +335,7 @@ test('dispose waits for the in-flight pass before closing the database', async (
   let finished = false
   index.runIndex = async () => {
     await new Promise(resolve => setTimeout(resolve, 20))
+    index.store().prepare('SELECT 1').get()
     finished = true
     return { truncated: false, discoveryTruncated: false }
   }
@@ -345,6 +347,102 @@ test('dispose waits for the in-flight pass before closing the database', async (
     assert.equal(index.db, undefined)
     await assert.rejects(() => index.ensureIndexed(), /closed/)
     await pending.catch(() => undefined)
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
+
+test('domain overrides invalidate the domain cache without a count change', async () => {
+  const workspace = await makeWorkspace({ 'a.ts': 'export function a() { return 1 }\n' })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  try {
+    await index.ensureIndexed()
+    const before = index.domainIndex()
+    assert.ok(!before.domains.some(domain => domain.key.endsWith(':custom')))
+    await mkdir(join(workspace.root, '.o143code'), { recursive: true })
+    await writeFile(join(workspace.root, '.o143code', 'domains.json'), JSON.stringify({ domains: { custom: ['a.ts'] } }), 'utf8')
+    const after = index.domainIndex()
+    assert.ok(after.domains.some(domain => domain.key.endsWith(':custom')))
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
+
+test('defaultDbPath separates case-sensitive workspaces outside Windows', () => {
+  const upper = defaultDbPath('/state', '/tmp/Repo')
+  const lower = defaultDbPath('/state', '/tmp/repo')
+  if (process.platform === 'win32') assert.equal(upper, lower)
+  else assert.notEqual(upper, lower)
+})
+
+test('queries after close fail instead of reopening the database', async () => {
+  const workspace = await makeWorkspace({ 'a.ts': 'export function a() { return 1 }\n' })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  try {
+    await index.ensureIndexed()
+    index.close()
+    assert.throws(() => index.stats(), /closed/)
+    assert.throws(() => index.getSymbols('a.ts'), /closed/)
+  } finally {
+    await workspace.cleanup()
+  }
+})
+
+test('hidden source directories and bin directories are indexed', async () => {
+  const workspace = await makeWorkspace({
+    'bin/cli.ts': 'export function cli() { return 1 }\n',
+    '.config/tool.ts': 'export function tool() { return 2 }\n',
+  })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  try {
+    await index.ensureIndexed()
+    assert.ok(index.getSymbols('bin/cli.ts').some(symbol => symbol.name === 'cli'))
+    assert.ok(index.getSymbols('.config/tool.ts').some(symbol => symbol.name === 'tool'))
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
+
+test('call sites in different branches keep their own edge conditions', async () => {
+  const workspace = await makeWorkspace({
+    'a.ts': `export function target(): number { return 1 }
+export function run(flag: boolean): number {
+  if (flag) return target()
+  return target()
+}
+`,
+  })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  try {
+    await index.ensureIndexed()
+    const result = index.callees('run', 'a.ts')
+    const edges = result.internal.filter(item => item.symbol.name === 'target')
+    assert.equal(edges.length, 2, JSON.stringify(edges))
+    assert.ok(edges.some(item => /if \(flag\)/.test(item.edge.condition ?? '')))
+    assert.ok(edges.some(item => item.edge.condition === null || item.edge.condition === undefined))
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})
+
+test('stats exposes ambiguous and unresolved calls', async () => {
+  const workspace = await makeWorkspace({
+    'a.ts': 'export function dup() { return 1 }\n',
+    'b.ts': 'export function dup() { return 2 }\n',
+    'c.ts': 'export function run() { return dup() }\n',
+  })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  try {
+    await index.ensureIndexed()
+    const stats = index.stats()
+    assert.ok(stats.ambiguities >= 1, JSON.stringify(stats))
+    assert.ok(stats.unresolvedCalls >= 1, JSON.stringify(stats))
+    assert.ok(stats.ambiguitySamples.some(sample => sample.name === 'dup'))
+    assert.ok(stats.unresolvedSamples.some(sample => sample.name === 'dup'))
   } finally {
     index.close()
     await workspace.cleanup()

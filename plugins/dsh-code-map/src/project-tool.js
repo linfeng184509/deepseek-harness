@@ -8,7 +8,7 @@
  * bounded. All results are deterministic; no language model is called.
  */
 
-import { workspaceRelative } from './service.js'
+import { indexTruncationNote, workspaceRelative } from './service.js'
 
 export const PROJECT_MAP_DESCRIPTION = `Read the indexed project's structure and runbook.
 
@@ -75,7 +75,8 @@ export function createProjectMapTool({ ctx, indexFor }) {
         : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
       if (workspaceRoot === undefined) throw new Error('project_map requires a session workspace directory')
       const index = indexFor(workspaceRoot)
-      await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs })
+      const stats = await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs })
+      const indexNote = indexTruncationNote(stats, index.settings)
       switch (args.operation) {
         case 'map': {
           const map = await index.projectMap({ search: args.search })
@@ -84,28 +85,28 @@ export function createProjectMapTool({ ctx, indexFor }) {
             map.tree = map.tree.filter(file => file === prefix || file.startsWith(`${prefix}/`))
             map.path = prefix
           }
-          return JSON.stringify(map, null, 2)
+          return JSON.stringify(map, null, 2) + indexNote
         }
         case 'layers':
-          return JSON.stringify(index.layerMap({ domain: args.domain }), null, 2)
+          return JSON.stringify(index.layerMap({ domain: args.domain }), null, 2) + indexNote
         case 'domain': {
           if (typeof args.domain !== 'string' || args.domain === '') throw new Error('domain is required for this operation')
           const summary = index.domainSummary(args.domain)
           if (summary === undefined) return `Domain not found: ${args.domain}`
-          return JSON.stringify(summary, null, 2)
+          return JSON.stringify(summary, null, 2) + indexNote
         }
         case 'list_files': {
           if (args.layer !== 'system' && args.layer !== 'business' && args.layer !== 'unclassified') {
             throw new Error('layer is required for list_files')
           }
-          return JSON.stringify(index.listFilesByLayer(args.layer, args.domain), null, 2)
+          return JSON.stringify(index.listFilesByLayer(args.layer, args.domain), null, 2) + indexNote
         }
         case 'runbook':
-          return JSON.stringify(await index.runbook(), null, 2)
+          return JSON.stringify(await index.runbook(), null, 2) + indexNote
         case 'testing_guide':
-          return JSON.stringify(await index.testingGuide(), null, 2)
+          return JSON.stringify(await index.testingGuide(), null, 2) + indexNote
         case 'projects':
-          return JSON.stringify({ projects: await index.projects() }, null, 2)
+          return JSON.stringify({ projects: await index.projects() }, null, 2) + indexNote
         default:
           throw new Error(`Unknown project_map operation: ${String(args.operation)}`)
       }

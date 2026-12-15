@@ -8,9 +8,10 @@
  * workspace.
  */
 
+import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, resolve } from 'node:path'
-import { workspaceRelative } from './service.js'
+import { indexTruncationNote, workspaceRelative } from './service.js'
 import { renderGraphSvg } from './graph-svg.js'
 import {
   GoalGraphStore,
@@ -34,7 +35,7 @@ Operations:
 - check: validate closure: every role has a carrier, every interaction has a method, every AC is covered, every file change is scheduled by a task, and dependencies are acyclic.
 - plan: dependency-ordered execution plan. Files appear after everything they depend on; deletions are deferred to the end in reverse dependency order.
 - graph: render the graph. format=mermaid returns a Mermaid flowchart; format=svg writes a rendered diagram file and returns its path; format=both (default) does both. Roles point at carrier files, files at methods, methods at interactions, and files at dependencies; change type is styled (create green, modify amber, delete red). Pass path to write the SVG inside the workspace instead of the state directory.
-- verify: check the graph against the indexed code. Each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method exists under a different carrier). Files must be indexed unless marked for deletion, role carriers must be class/interface declarations, methods must exist under their carrier, deletion targets must be gone, and roles sharing an interaction must be connected by a call path. Only a fully ok graph verifies; a verified graph plus passing tests is the completion evidence. Verification is structural: it confirms declarations, placement, and call-path connectivity, not behavior, so it never replaces the tests.
+- verify: check the graph against the indexed code. Each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method exists under a different carrier). Source files must be indexed unless marked for deletion; non-source files are checked on disk. Role carriers must be class, interface, function, or method declarations, methods must exist under their carrier, deletion targets must be gone from disk and the index, and roles sharing an interaction must be connected by a call path. Only a fully ok graph verifies; a verified graph plus passing tests is the completion evidence. Verification is structural: it confirms declarations, placement, and call-path connectivity, not behavior, so it never replaces the tests.
 
 A role maps responsibility and interactions; a file carries roles and declares whether it is created, modified, or deleted; a method implements an interaction and states its input/output, which is where the interaction's data structure lands; a task names the files, methods, and ACs it completes in dependency order. Write the graph before editing production code, then implement it.
 
@@ -134,12 +135,25 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
         if (workspaceRoot !== undefined) {
           const index = indexFor(workspaceRoot)
           const paths = (validation.graph.files ?? []).map(file => workspaceRelative(workspaceRoot, file.path))
-          await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs, focusFiles: paths })
+          const stats = await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs, focusFiles: paths })
+          const indexNote = indexTruncationNote(stats, index.settings)
           const baseline = {}
           for (const file of validation.graph.files ?? []) {
-            baseline[file.path] = index.hasFile(workspaceRelative(workspaceRoot, file.path))
+            baseline[file.path] = existsSync(resolve(workspaceRoot, file.path))
           }
           validation.graph.baseline = { files: baseline }
+          await store.write(sessionId, validation.graph)
+          const check = checkGraph(validation.graph)
+          const order = topologicalOrder(validation.graph)
+          return {
+            text: [
+              `Goal graph written: ${validation.graph.requirement}`,
+              `Acceptance criteria: ${(validation.graph.acs ?? []).length}, roles: ${(validation.graph.roles ?? []).length}, files: ${(validation.graph.files ?? []).length}, methods: ${(validation.graph.methods ?? []).length}, tasks: ${(validation.graph.tasks ?? []).length}`,
+              `Dependency order: ${(order ?? []).join(' -> ') || '(none)'}`,
+              check.ok ? 'Graph check: ok' : `Graph check issues:\n${check.issues.map(issue => `  - ${issue}`).join('\n')}`,
+            ].join('\n') + indexNote,
+            graph: validation.graph,
+          }
         }
         await store.write(sessionId, validation.graph)
         const check = checkGraph(validation.graph)
@@ -219,14 +233,15 @@ export function createGoalGraphTool({ ctx, indexFor, store }) {
       if (workspaceRoot === undefined) throw new Error('goal_graph verify requires a session workspace directory')
       const index = indexFor(workspaceRoot)
       const files = (validation.graph.files ?? []).map(file => workspaceRelative(workspaceRoot, file.path))
-      await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs, focusFiles: files })
+      const stats = await index.ensureIndexed({ budgetMs: index.settings.queryBudgetMs, focusFiles: files })
+      const indexNote = indexTruncationNote(stats, index.settings)
       const result = await verifyGraph(validation.graph, index)
       const check = checkGraph(validation.graph)
       return {
         text: [
           formatVerify(result),
           check.ok ? 'Graph check: ok' : `Graph check issues:\n${check.issues.map(issue => `  - ${issue}`).join('\n')}`,
-        ].join('\n'),
+        ].join('\n') + indexNote,
         graph: validation.graph,
       }
     },

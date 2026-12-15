@@ -37,3 +37,15 @@ test('nested scopes stop applying after pop', async () => {
   stack.pop()
   assert.equal(stack.ignored('a.tmp', false), false)
 })
+
+test('double-star, character classes, and escapes follow gitignore semantics', () => {
+  const anyFoo = compileLine('**/foo', '')
+  assert.equal(anyFoo.pattern.test('foo'), true)
+  assert.equal(anyFoo.pattern.test('a/b/foo'), true)
+  assert.equal(anyFoo.pattern.test('barfoo'), false)
+  const notA = compileLine('[!a].ts', '')
+  assert.equal(notA.pattern.test('b.ts'), true)
+  assert.equal(notA.pattern.test('a.ts'), false)
+  const literal = compileLine('\\#file', '')
+  assert.equal(literal.pattern.test('#file'), true)
+})

@@ -245,6 +245,7 @@ export function resolveAll(input) {
   const edges = new Map()
   const externalSymbols = new Map()
   const ambiguities = []
+  const unresolved = []
   const carrierNameCache = new Map()
 
   const typeIdsNamed = (name, file) => {
@@ -301,7 +302,9 @@ export function resolveAll(input) {
   }
 
   const addEdge = (file, sourceId, targetId, kind, line, condition) => {
-    const id = `${sourceId}>${targetId}`
+    // Keep one edge per call site so distinct branch conditions and lines
+    // survive; repeated extraction of the same site replaces its own row.
+    const id = `${sourceId}>${targetId}#${kind}:${line}`
     const existing = edges.get(id)
     if (existing !== undefined) {
       // Later edge kinds win for the same endpoints, matching the original
@@ -327,6 +330,7 @@ export function resolveAll(input) {
     }
     if (resolved.ambiguous && candidates.length === 0) {
       ambiguities.push({ file: call.file, name: call.name, line: call.line })
+      unresolved.push({ file: call.file, name: call.name, line: call.line, reason: 'ambiguous' })
       continue
     }
     candidates = candidates.filter(symbol => symbol.id !== call.source_id)
@@ -338,7 +342,10 @@ export function resolveAll(input) {
       continue
     }
 
-    if (call.carrier === 'this' || call.carrier === 'super') continue
+    if (call.carrier === 'this' || call.carrier === 'super') {
+      unresolved.push({ file: call.file, name: call.name, line: call.line, reason: 'receiver' })
+      continue
+    }
     const imported = call.carrier === null
       ? undefined
       : importsByFile.get(call.file)?.get(call.carrier.toLowerCase())?.[0]
@@ -346,12 +353,18 @@ export function resolveAll(input) {
     // import becomes a package external edge; a bare unresolved call is
     // attributed to `<global>`, matching the reference's external attribution.
     let packageName
-    if (imported !== undefined && isLocalSource(imported)) continue
+    if (imported !== undefined && isLocalSource(imported)) {
+      unresolved.push({ file: call.file, name: call.name, line: call.line, reason: 'local-import' })
+      continue
+    }
     if (imported !== undefined) {
       packageName = imported
       // Without a recognized manifest there is nothing to check declarations
       // against, so keep the edge (reference keeps all when no resolver).
-      if (input.packageResolver !== undefined && input.packageResolver.hasManifest && !input.packageResolver.declared(packageName)) continue
+      if (input.packageResolver !== undefined && input.packageResolver.hasManifest && !input.packageResolver.declared(packageName)) {
+        unresolved.push({ file: call.file, name: call.name, line: call.line, reason: 'undeclared-package' })
+        continue
+      }
     } else {
       packageName = GLOBAL_PACKAGE
     }
@@ -377,6 +390,7 @@ export function resolveAll(input) {
     const resolved = resolveName(item.name, item.file)
     if (resolved.ambiguous) {
       ambiguities.push({ file: item.file, name: item.name, line: item.line })
+      unresolved.push({ file: item.file, name: item.name, line: item.line, reason: 'ambiguous' })
       continue
     }
     let candidates = resolved.candidates
@@ -390,5 +404,5 @@ export function resolveAll(input) {
     }
   }
 
-  return { edges: [...edges.values()], externalSymbols: [...externalSymbols.values()], ambiguities }
+  return { edges: [...edges.values()], externalSymbols: [...externalSymbols.values()], ambiguities, unresolved }
 }

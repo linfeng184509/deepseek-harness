@@ -141,6 +141,9 @@ test('callers, metrics, control_flow, and roles render', async () => {
   await withTool(async tool => {
     const callers = await tool.execute({ operation: 'callers', file_path: 'a.ts', symbol_name: 'greet' }, { agent: { id: 's' }, signal })
     assert.match(callers, /Callers: 1/)
+    const beyond = await tool.execute({ operation: 'callers', file_path: 'a.ts', symbol_name: 'greet', offset: 100 }, { agent: { id: 's' }, signal })
+    assert.match(beyond, /Callers: 1, showing 0/)
+    assert.doesNotMatch(beyond, /showing 100-/)
 
     const metrics = JSON.parse(await tool.execute({ operation: 'metrics', file_path: 'a.ts' }, { agent: { id: 's' }, signal }))
     assert.ok(metrics.metrics.some(item => item.name === 'greet' && item.cyclomaticComplexity >= 2))
@@ -172,7 +175,7 @@ test('callers, metrics, control_flow, and roles render', async () => {
     assert.match(tour, /Entry points:/)
 
     const chunks = JSON.parse(await tool.execute({ operation: 'chunk', file_path: 'a.ts' }, { agent: { id: 's' }, signal }))
-    assert.ok(chunks.some(chunk => chunk.name === 'greet'))
+    assert.ok(chunks.chunks.some(chunk => chunk.name === 'greet'))
 
     const neighbors = await tool.execute({ operation: 'neighbors', file_path: 'a.ts', symbol_name: 'greet' }, { agent: { id: 's' }, signal })
     assert.match(neighbors, /format \[calls\]/)

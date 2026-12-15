@@ -433,8 +433,12 @@ export async function flowPath(absolutePath, workspaceRoot, options = {}) {
   }
   const files = []
   const maxFiles = options.maxFiles ?? MAX_DIRECTORY_FILES
+  let truncated = false
   const walk = async directory => {
-    if (files.length >= maxFiles) return
+    if (files.length >= maxFiles) {
+      truncated = true
+      return
+    }
     let entries
     try {
       entries = await readdir(directory, { withFileTypes: true })
@@ -443,7 +447,10 @@ export async function flowPath(absolutePath, workspaceRoot, options = {}) {
     }
     entries.sort((left, right) => left.name.localeCompare(right.name))
     for (const entry of entries) {
-      if (files.length >= maxFiles) return
+      if (files.length >= maxFiles) {
+        truncated = true
+        return
+      }
       if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'build') continue
       if (entry.isSymbolicLink()) continue
       const full = `${directory}/${entry.name}`
@@ -471,6 +478,7 @@ export async function flowPath(absolutePath, workspaceRoot, options = {}) {
     blocks.push(rel)
   }
   const header = [`flowchart ${options.direction ?? 'TD'}`]
+  if (truncated) header.push(`  %% truncated at ${maxFiles} file(s); narrow the path or split the diagram`)
   if (skipped.length > 0) header.push(`  %% skipped ${skipped.length} file(s): ${skipped.slice(0, 8).join(', ')}`)
   if (blocks.length === 0) return [...header, '  empty["(no functions/methods found)"]'].join('\n')
   return [...header, ...fragments].join('\n')

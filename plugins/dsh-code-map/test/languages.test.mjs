@@ -27,3 +27,48 @@ for (const [file, source] of Object.entries(SAMPLES)) {
     }
   })
 }
+
+test('header files use the C++ grammar and extra extensions map to their language', () => {
+  assert.equal(languageForPath('header.h').id, 'cpp')
+  assert.equal(languageForPath('stub.pyi').id, 'python')
+  assert.equal(languageForPath('module.psm1').id, 'powershell')
+  assert.equal(languageForPath('template.phtml').id, 'php')
+  assert.equal(languageForPath('tasks.rake').id, 'ruby')
+})
+
+test('heritage extraction covers Kotlin, Ruby, PHP, and C++ containers', async () => {
+  const samples = {
+    'a.kt': 'class Child : Base() { fun hello() {} }\n',
+    'a.rb': 'class Child < Base\n  def hello; end\nend\n',
+    'a.php': '<?php\nclass Child extends Base implements Iface { function hello() {} }\n',
+    'a.cpp': 'class Child : public Base { public: void hello(); };\n',
+  }
+  for (const [file, source] of Object.entries(samples)) {
+    const language = languageForPath(file)
+    const tree = await parseSource(language, source)
+    try {
+      const facts = extractFileFacts(tree.rootNode, { filePath: file, language })
+      assert.ok(facts.heritage.some(item => item.name === 'Base'), `${file}: ${JSON.stringify(facts.heritage)}`)
+    } finally {
+      tree.delete()
+    }
+  }
+})
+
+test('import extraction covers Kotlin and PHP bindings', async () => {
+  const kotlin = await parseSource(languageForPath('a.kt'), 'import foo.bar.Baz\nimport x.Y as Z\n')
+  try {
+    const facts = extractFileFacts(kotlin.rootNode, { filePath: 'a.kt', language: languageForPath('a.kt') })
+    assert.ok(facts.imports.some(item => item.local === 'Baz' && item.source === 'foo.bar.Baz'))
+    assert.ok(facts.imports.some(item => item.local === 'Z' && item.source === 'x.Y'))
+  } finally {
+    kotlin.delete()
+  }
+  const php = await parseSource(languageForPath('a.php'), '<?php\nuse Foo\\Bar as Baz;\n')
+  try {
+    const facts = extractFileFacts(php.rootNode, { filePath: 'a.php', language: languageForPath('a.php') })
+    assert.ok(facts.imports.some(item => item.local === 'Baz' && item.source === 'Foo\\Bar'), JSON.stringify(facts.imports))
+  } finally {
+    php.delete()
+  }
+})

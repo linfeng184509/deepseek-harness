@@ -40,7 +40,7 @@
 
 ### `generate_tests`
 
-从与 `code_map operation=control_flow` 相同的控制流报告生成测试骨架：每条分支边、循环进入/跳过、抛出路径各一例，`boundary` 再补比较边界与空/零输入。支持 TypeScript/JavaScript（vitest/jest）、Python（pytest）、Go、Rust；断言需补全并运行。
+从与 `code_map operation=control_flow` 相同的控制流报告生成测试骨架：每条分支边、循环进入/跳过、抛出路径各一例，`boundary` 再补比较边界与空/零输入。支持 TypeScript/JavaScript（vitest/jest）、Python（pytest）、Go、Rust；骨架可编译但默认以 TODO 失败，断言需补全并运行。
 
 ### `goal_graph`
 
@@ -49,7 +49,7 @@
 - `check`：角色载体、交互方法、AC 覆盖、建/删文件有任务、交互数据落到方法输入/输出、依赖无环。
 - `plan`：按依赖排序的执行计划；删除排在最后并按反向依赖顺序。
 - `graph`：渲染目标图。`format=mermaid|svg|both`（默认 `both`）；`svg` 写出可打开的矢量图并返回路径，`path` 可指定工作区内输出路径。角色 → 载体文件 → 方法 → 交互 + 文件依赖，建/改/删配色。结果同时把图写入 `presentationMeta.graph`，由客户端视图 `client/index.js` 直接内联绘制；`verify` 在卡片上显示 verdict。
-- `verify`：对 AST 符号校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾）。文件须已索引（`delete` 除外）、角色载体须是 class/interface、方法须在其载体下存在、删除目标须已消失、共享交互的角色之间须有调用路径；仅全部 ok 才 verified。
+- `verify`：对 AST 符号校验，每个检查解析为 ok / not_started（目标符号尚未声明）/ mismatch（代码与图矛盾）。源码文件须已索引（`delete` 除外），非源码文件按磁盘存在性校验；角色载体可以是 class/interface/function/method、方法须在其载体下存在、删除目标须已从磁盘与索引消失、共享交互的角色之间须有调用路径；仅全部 ok 才 verified。
 
 写入被拒绝时不存储任何内容，错误逐条给出 JSON 路径、期望形状与收到的值（例如 `roles[0].carrier must be {"fileId": ..., "symbol": ...}`）；常见字段名误写（`carrier.file`、`interaction`、`task.files`）会被自动归一为规范字段。
 

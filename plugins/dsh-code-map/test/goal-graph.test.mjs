@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { WorkspaceCodeMap } from '../src/service.js'
 import { parseSource } from '../src/treesitter.js'
@@ -204,6 +204,49 @@ test('GoalGraphStore distinguishes a missing graph from a corrupt one', async ()
     await mkdir(join(path, '..'), { recursive: true })
     await writeFile(path, '{not json', 'utf8')
     await assert.rejects(() => store.read('corrupt-session'), /not valid JSON/)
+  })
+})
+
+test('verifyGraph checks non-source files on disk and delete targets on disk', async () => {
+  await withWorkspace(async (workspace, index) => {
+    await index.ensureIndexed()
+    await mkdir(join(workspace.root, 'docs'), { recursive: true })
+    await writeFile(join(workspace.root, 'docs', 'readme.md'), '# docs\n', 'utf8')
+    const modify = {
+      files: [{ id: 'F1', path: 'docs/readme.md', change: 'modify', dependsOn: [] }],
+      roles: [],
+      interactions: [],
+      methods: [],
+      tasks: [],
+      acs: [],
+    }
+    assert.equal((await verifyGraph(modify, index)).status, 'verified')
+
+    const remove = {
+      ...modify,
+      files: [{ id: 'F1', path: 'docs/readme.md', change: 'delete', dependsOn: [] }],
+    }
+    const stillThere = await verifyGraph(remove, index)
+    assert.equal(stillThere.status, 'mismatch')
+    assert.match(formatVerify(stillThere), /still exists on disk/)
+    await rm(join(workspace.root, 'docs', 'readme.md'))
+    assert.equal((await verifyGraph(remove, index)).status, 'verified')
+  })
+})
+
+test('verifyGraph accepts a function as a role carrier', async () => {
+  await withWorkspace(async (_workspace, index) => {
+    await index.ensureIndexed()
+    const graph = {
+      files: [{ id: 'F1', path: 'a.ts', change: 'modify', dependsOn: [] }],
+      roles: [{ id: 'R1', name: 'Greeter', carrier: { fileId: 'F1', symbol: 'greet' }, interactions: [] }],
+      interactions: [],
+      methods: [],
+      tasks: [],
+      acs: [],
+    }
+    const result = await verifyGraph(graph, index)
+    assert.equal(result.status, 'verified', formatVerify(result))
   })
 })
 

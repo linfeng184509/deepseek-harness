@@ -77,6 +77,45 @@ window.__ModuleLoader__.load({
         .replace(/'/g, `&#39;`)
     }
 
+    function charWidth(char) {
+      const code = char.codePointAt(0)
+      if (code === undefined) return 1
+      return code >= 0x1100 && (
+        code <= 0x115f ||
+        (code >= 0x2e80 && code <= 0xa4cf) ||
+        (code >= 0xac00 && code <= 0xd7a3) ||
+        (code >= 0xf900 && code <= 0xfaff) ||
+        (code >= 0xfe30 && code <= 0xfe4f) ||
+        (code >= 0xff00 && code <= 0xff60) ||
+        (code >= 0xffe0 && code <= 0xffe6) ||
+        (code >= 0x20000 && code <= 0x3fffd)
+      ) ? 2 : 1
+    }
+
+    function textWidth(text) {
+      let width = 0
+      for (const char of text) width += charWidth(char)
+      return width
+    }
+
+    function sliceByWidth(word, limit) {
+      const pieces = []
+      let current = ``
+      let width = 0
+      for (const char of word) {
+        const next = charWidth(char)
+        if (width + next > limit && current !== ``) {
+          pieces.push(current)
+          current = ``
+          width = 0
+        }
+        current += char
+        width += next
+      }
+      if (current !== ``) pieces.push(current)
+      return pieces
+    }
+
     function wrap(text, limit) {
       const words = String(text ?? ``).split(/\s+/).filter(word => word !== ``)
       if (words.length === 0) return [``]
@@ -87,13 +126,13 @@ window.__ModuleLoader__.load({
         current = ``
       }
       for (const word of words) {
-        if (word.length > limit) {
+        if (textWidth(word) > limit) {
           push()
-          for (let index = 0; index < word.length; index += limit) lines.push(word.slice(index, index + limit))
+          for (const piece of sliceByWidth(word, limit)) lines.push(piece)
           continue
         }
         const candidate = current === `` ? word : `${current} ${word}`
-        if (candidate.length <= limit) current = candidate
+        if (textWidth(candidate) <= limit) current = candidate
         else {
           push()
           current = word

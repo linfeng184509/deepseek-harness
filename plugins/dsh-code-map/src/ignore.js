@@ -19,11 +19,25 @@ function globToRegExp(glob) {
   let out = ''
   for (let index = 0; index < glob.length; index++) {
     const char = glob[index]
+    if (char === '\\') {
+      const next = glob[index + 1]
+      if (next !== undefined) {
+        out += /[.*+?^${}()|[\]\\]/.test(next) ? `\\${next}` : next
+        index++
+      } else {
+        out += '\\\\'
+      }
+      continue
+    }
     if (char === '*') {
       if (glob[index + 1] === '*') {
-        out += '.*'
         index++
-        if (glob[index + 1] === '/') index++
+        if (glob[index + 1] === '/') {
+          index++
+          out += '(?:.*/)?'
+        } else {
+          out += '.*'
+        }
       } else {
         out += '[^/]*'
       }
@@ -36,7 +50,14 @@ function globToRegExp(glob) {
     if (char === '[') {
       const end = glob.indexOf(']', index + 1)
       if (end > index + 1) {
-        out += glob.slice(index, end + 1)
+        let content = glob.slice(index + 1, end)
+        let negate = false
+        if (content.startsWith('!') || content.startsWith('^')) {
+          negate = true
+          content = content.slice(1)
+        }
+        content = content.replace(/\\/g, '\\\\').replace(/]/g, '\\]')
+        out += `[${negate ? '^' : ''}${content}]`
         index = end
         continue
       }
@@ -46,12 +67,6 @@ function globToRegExp(glob) {
   return out
 }
 
-/**
- * Compile one `.gitignore` line relative to its directory.
- * @param {string} line Raw line.
- * @param {string} base Directory that owns the pattern, as a workspace-relative POSIX path.
- * @returns {object | undefined} Compiled rule.
- */
 /**
  * Escape one literal path fragment for a regular expression.
  * @param {string} text Literal text.
@@ -75,7 +90,9 @@ export function compileLine(line, base) {
     negate = true
     text = text.slice(1)
   }
-  text = text.trimEnd()
+  let end = text.length
+  while (end > 0 && text[end - 1] === ' ' && text[end - 2] !== '\\') end--
+  text = text.slice(0, end)
   let directoryOnly = false
   if (text.endsWith('/')) {
     directoryOnly = true

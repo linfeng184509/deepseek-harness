@@ -636,7 +636,7 @@ export function carrierIds(db, carrier, file) {
  * @returns {{edge: object, symbol: object}[]} Adjacent edges.
  */
 export function outgoingEdges(db, sourceId, options = {}) {
-  const rows = db.prepare('SELECT * FROM calls WHERE source_id = ?').all(sourceId)
+  const rows = db.prepare('SELECT * FROM calls WHERE source_id = ? ORDER BY line, id').all(sourceId)
   const out = []
   for (const row of rows) {
     const edge = toEdge(row)
@@ -658,7 +658,7 @@ export function outgoingEdges(db, sourceId, options = {}) {
  * @returns {{edge: object, symbol: object}[]} Adjacent edges.
  */
 export function incomingEdges(db, targetId, options = {}) {
-  const rows = db.prepare('SELECT * FROM calls WHERE target_id = ?').all(targetId)
+  const rows = db.prepare('SELECT * FROM calls WHERE target_id = ? ORDER BY line, id').all(targetId)
   const out = []
   for (const row of rows) {
     const edge = toEdge(row)
@@ -677,7 +677,7 @@ export function incomingEdges(db, targetId, options = {}) {
  * @returns {object[]} Edges.
  */
 export function outgoingEdgeRows(db, sourceId) {
-  return db.prepare('SELECT * FROM calls WHERE source_id = ?').all(sourceId).map(toEdge)
+  return db.prepare('SELECT * FROM calls WHERE source_id = ? ORDER BY line, id').all(sourceId).map(toEdge)
 }
 
 /** @param {Record<string, unknown>} row Stored edge row. */
@@ -738,7 +738,10 @@ export function counts(db) {
 export function defaultDbPath(stateRoot, workspaceRoot) {
   // 128-bit digest of the normalized path; a 32-bit hash would let distinct
   // workspaces collide and share one index.
-  const normalized = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const slashed = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+  // Only Windows paths are case-insensitive; lowercasing POSIX paths would
+  // make distinct case-sensitive workspaces share one database.
+  const normalized = process.platform === 'win32' ? slashed.toLowerCase() : slashed
   const hash = createHash('md5').update(normalized).digest('hex')
   return join(stateRoot, `workspace-${hash}.db`)
 }

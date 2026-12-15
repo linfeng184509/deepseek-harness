@@ -19,7 +19,7 @@
 ### 2.1 数据模型
 
 - `Symbol`：`id`（`sym_<md5:16>`，带 `#n` 冲突后缀）、`name`、`kind`（module/function/method/field/class/interface/variable/constant）、`file`、`range`（0 基行列）、`detail`（签名/修饰符）、`parent`、`package`（外部符号）。
-- `CallEdge`：`id`（`source>target`，`type_of` 加后缀）、`sourceId`、`targetId`、`kind`（calls/extends/implements/instantiates/decorates/type_of/overrides 等）、`line`（1 基）、`scopeId`、`condition`（包围分支文本）。
+- `CallEdge`：`id`（`source>target#kind:line`，按调用点区分）、`sourceId`、`targetId`、`kind`（calls/extends/implements/instantiates/decorates/type_of/overrides 等）、`line`（1 基）、`scopeId`、`condition`（包围分支文本）。
 - `TreeNode`：原项目把 web-tree-sitter 的 `Node` 抽象成可序列化接口，树以 gzip JSON 存库，用于一致性重推与节点级 diff。
 
 ### 2.2 索引流水线
@@ -156,7 +156,7 @@ meta(key, value)
 4. 全库兜底：排除同文件后恰好一个候选才连边；多个候选记录歧义并放弃。
 5. 仍无结果且不是 `this`/`super`：只有调用对象首段能映射到**非本地包导入**时才建外部符号；裸调用与本地调用的未解析结果直接丢弃，不再归入 `<global>`（原项目会记 `<global>`，在 `map.get()` 这类普通方法调用上产生误导性外部条目）。
 
-边 id 仍是 `source>target`，后写入的 kind 覆盖先写入（calls 先、heritage 后），与原文的边折叠行为一致。
+边 id 为 `source>target#kind:line`，同一对符号在不同行、不同分支或不同 kind 的边各自保留；同一调用点重复抽取时原位覆盖。
 
 ### 3.6 查询
 
@@ -224,7 +224,7 @@ meta(key, value)
 ## 5. 有意的差异
 
 1. **工具分组**：15 项能力收敛为 5 个模型工具（`code_map`、`project_map`、`change_effect`、`generate_tests`、`goal_graph`），能力不缺失，只合并 schema 以控制上下文成本。
-2. **目标图取代 spec/plan graph**：原文用 `spec_write`/`plan_write`/`plan_check`/`plan_verify` 管理图；这里用 `goal_graph` 一份 JSON 图，操作 `write`/`read`/`check`/`plan`/`graph`/`verify`。图把需求落成目标态：角色→载体（class/interface）、交互→方法（连同输入/输出承载交互数据结构）、文件→`create`/`modify`/`delete` + 依赖、任务→文件/方法/AC。`plan` 按依赖排序（删除最后、反向依赖）；`graph` 渲染目标图（Mermaid 文本，或由 `graph-svg.js` 生成不依赖浏览器的 SVG 文件；角色→文件→方法→交互 + 依赖，建/改/删配色）；`verify` 对 AST 符号与索引校验文件已建/已改/已删、载体 kind、方法归属、交互调用路径。`write` 同时记录每个文件当时是否已存在（`baseline.files`），因此 `verify` 能识别「标成 create 但本来就有」这类错误。差异是图结构更聚焦，没有原图的 C1–C10 闭包体系。工具描述内嵌完整最小示例；写入失败逐条报 JSON 路径与期望形状，并归一常见字段名误写（真实会话中模型曾连续 7 次猜错 carrier/implements/fileIds 字段）。
+2. **目标图取代 spec/plan graph**：原文用 `spec_write`/`plan_write`/`plan_check`/`plan_verify` 管理图；这里用 `goal_graph` 一份 JSON 图，操作 `write`/`read`/`check`/`plan`/`graph`/`verify`。图把需求落成目标态：角色→载体（class/interface/function/method）、交互→方法（连同输入/输出承载交互数据结构）、文件→`create`/`modify`/`delete` + 依赖、任务→文件/方法/AC。`plan` 按依赖排序（删除最后、反向依赖）；`graph` 渲染目标图（Mermaid 文本，或由 `graph-svg.js` 生成不依赖浏览器的 SVG 文件；角色→文件→方法→交互 + 依赖，建/改/删配色）；`verify` 对 AST 符号与索引校验文件已建/已改/已删、载体 kind、方法归属、交互调用路径；非源码文件按磁盘存在性校验，删除目标须同时从磁盘与索引消失。`write` 同时记录每个文件当时是否已在磁盘上存在（`baseline.files`），因此 `verify` 能识别「标成 create 但本来就有」这类错误。差异是图结构更聚焦，没有原图的 C1–C10 闭包体系。工具描述内嵌完整最小示例；写入失败逐条报 JSON 路径与期望形状，并归一常见字段名误写（真实会话中模型曾连续 7 次猜错 carrier/implements/fileIds 字段）。
 3. **增量重算**：符号按 id 差分写入，内容变化（符号集合不变）只重算该文件的出边，入边因符号未被删除而保留；新增/删除符号或删除文件时全量重算。比原文四阶段定向修复简单，且在符号集合变化时没有旧边残留。
 4. **预算与后台**：原文按全库/单文件门控；这里增加前台查询预算、focus 优先与后台切片，换取大仓库下的可用性；`fs/observed` 驱动去抖增量重索引。预算只覆盖解析循环，跨文件解析仍同步执行（见 §8）。
 5. **控制流**：语言无关的 AST 语句级遍历 + 每语法的节点角色描述；覆盖 if/循环/switch 系列/break/continue/try-catch、调用点去重、返回/抛出、常量条件/解析错误/不可达/无 body 诊断与指标；未移植污点与 def-use 数据流。

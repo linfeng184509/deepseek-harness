@@ -8,8 +8,9 @@
  * "the graph is implemented" is an evidence-backed claim rather than prose.
  */
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
+import { languageForPath } from './languages.js'
 
 /** Graph document version. */
 export const GRAPH_VERSION = 1
@@ -481,6 +482,20 @@ function symbolsFor(index, file) {
 }
 
 /**
+ * Whether a workspace-relative file exists on disk as a regular file.
+ * @param {string} workspaceRoot Absolute workspace directory.
+ * @param {string} filePath Normalized workspace-relative path.
+ * @returns {Promise<boolean>} True when the file exists.
+ */
+async function fileExists(workspaceRoot, filePath) {
+  try {
+    return (await stat(join(workspaceRoot, filePath))).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
  * Verify the graph against indexed code and persisted syntax trees.
  * @param {object} graph Validated graph.
  * @param {import('./service.js').WorkspaceCodeMap} index Workspace index.
@@ -495,6 +510,8 @@ export async function verifyGraph(graph, index) {
   for (const file of graph.files ?? []) {
     const filePath = normalizeGraphPath(file.path)
     const indexed = index.hasFile(filePath)
+    const existsOnDisk = await fileExists(index.workspaceRoot, filePath)
+    const isSource = languageForPath(filePath) !== undefined
     const change = file.change ?? 'modify'
     const existedBefore = graph.baseline?.files?.[filePath] ?? graph.baseline?.files?.[file.path]
     if (change === 'delete') {
@@ -502,8 +519,12 @@ export async function verifyGraph(graph, index) {
       // disk and the index; still-present code contradicts the target.
       checks.push({
         node: `file ${filePath} (delete)`,
-        state: indexed ? 'mismatch' : 'ok',
-        detail: indexed ? 'file is still indexed after the graph deletes it' : 'file removed',
+        state: indexed || existsOnDisk ? 'mismatch' : 'ok',
+        detail: indexed
+          ? 'file is still indexed after the graph deletes it'
+          : existsOnDisk
+            ? 'file still exists on disk after the graph deletes it'
+            : 'file removed',
       })
       if (existedBefore === false) warnings.push(`${file.path} is marked delete but was not indexed when the graph was written`)
       continue
@@ -517,11 +538,23 @@ export async function verifyGraph(graph, index) {
       })
       continue
     }
-    checks.push({
-      node: `file ${filePath} (${change})`,
-      state: indexed ? 'ok' : 'not_started',
-      detail: indexed ? `indexed (${change})` : `not indexed yet (${change})`,
-    })
+    if (isSource) {
+      checks.push({
+        node: `file ${filePath} (${change})`,
+        state: indexed ? 'ok' : existsOnDisk ? 'mismatch' : 'not_started',
+        detail: indexed
+          ? `indexed (${change})`
+          : existsOnDisk
+            ? 'file exists but is not indexed; check excludes, maxFiles, or .gitignore'
+            : `not indexed yet (${change})`,
+      })
+    } else {
+      checks.push({
+        node: `file ${filePath} (${change})`,
+        state: existsOnDisk ? 'ok' : 'not_started',
+        detail: existsOnDisk ? `exists on disk (${change})` : `file not found yet (${change})`,
+      })
+    }
   }
   const deletedFileIds = new Set((graph.files ?? [])
     .filter(file => (file.change ?? 'modify') === 'delete')
@@ -540,14 +573,14 @@ export async function verifyGraph(graph, index) {
     }
     const symbols = symbolsFor(index, normalizeGraphPath(file.path))
     const named = symbols.filter(symbol => symbol.name === carrier.symbol)
-    const found = named.find(symbol => symbol.kind === 'class' || symbol.kind === 'interface')
+    const found = named.find(symbol => ['class', 'interface', 'function', 'method'].includes(symbol.kind))
     checks.push({
       node: `role ${role.name}`,
       state: found !== undefined ? 'ok' : named.length > 0 ? 'mismatch' : 'not_started',
       detail: found !== undefined
         ? `${carrier.symbol} L${found.range.start.line + 1}`
         : named.length > 0
-          ? `${carrier.symbol} exists in ${file.path} but is not a class/interface`
+          ? `${carrier.symbol} exists in ${file.path} but is not a class, interface, function, or method`
           : `${carrier.symbol} is not declared in ${file.path} yet`,
     })
   }

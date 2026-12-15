@@ -72,3 +72,22 @@ test('change_effect explains a missing git repository instead of calling it empt
     await workspace.cleanup()
   }
 })
+
+test('change_effect diffs a renamed file against its previous path', { skip: hasGit ? false : 'git is not available' }, async () => {
+  const workspace = await makeWorkspace({ 'b.ts': 'export function target(): number {\n  return 1\n}\n' })
+  const index = new WorkspaceCodeMap(workspace.root, { stateDir: workspace.stateDir, indexBudgetMs: 60_000 })
+  const tool = createChangeEffectTool({ ctx: { workingDirectory: { ensure: async () => workspace.root } }, indexFor: () => index })
+  try {
+    git(workspace.root, 'init', '-q')
+    git(workspace.root, 'add', 'b.ts')
+    git(workspace.root, 'commit', '-q', '-m', 'init')
+    git(workspace.root, 'mv', 'b.ts', 'c.ts')
+    await index.ensureIndexed()
+    const output = await tool.execute({}, { agent: { id: 's' }, signal })
+    assert.match(output, /Changed files: 1/)
+    assert.match(output, /renamed target/)
+  } finally {
+    index.close()
+    await workspace.cleanup()
+  }
+})

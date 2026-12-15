@@ -54,7 +54,7 @@ Operations:
 - find: locate symbols by name substring and optional file/carrier.
 - context: show the symbol at a line and the surrounding source lines.
 - impact: walk callers and callees around one symbol to a bounded depth.
-- stats: index counters and last-indexed time.
+- stats: index counters, last-indexed time, and ambiguity/unresolved-call counts with samples.
 - summary: top-called symbols and the files that declare them.
 - tour: a bounded reading tour from entry points through call edges.
 - chunk: symbol-based source chunks of one file.
@@ -428,10 +428,13 @@ async function runOperation(index, operation, args, workspaceRoot) {
         : undefined
       const matches = index.find(args.symbol_name, { file, carrier: args.carrier })
       if (matches.length === 0) return `No symbol matches "${args.symbol_name}"`
-      return [
+      const shown = matches.slice(0, 50)
+      const lines = [
         `Matches: ${matches.length}`,
-        ...matches.slice(0, 50).map(symbol => `  ${symbol.name} (${symbol.kind}) ${symbol.file}:${symbol.range.start.line + 1}${symbol.detail === undefined ? '' : ` ${symbol.detail}`}`),
-      ].join('\n')
+        ...shown.map(symbol => `  ${symbol.name} (${symbol.kind}) ${symbol.file}:${symbol.range.start.line + 1}${symbol.detail === undefined ? '' : ` ${symbol.detail}`}`),
+      ]
+      if (matches.length > shown.length) lines.push(`  … ${matches.length - shown.length} more match(es) not shown`)
+      return lines.join('\n')
     }
     case 'context': {
       const file = workspaceRelative(workspaceRoot, requireFile(args))
@@ -462,6 +465,7 @@ async function runOperation(index, operation, args, workspaceRoot) {
         ...(result.callers.length === 0 ? ['  (none)'] : result.callers.map(symbol => `  ${symbol.name} (${symbol.kind}) ${symbol.file}:${symbol.range.start.line + 1}`)),
         `Related symbols (${result.symbols.length}):`,
         ...(result.symbols.length === 0 ? ['  (none)'] : result.symbols.slice(0, 60).map(symbol => `  ${symbol.name} (${symbol.kind}) ${symbol.file}:${symbol.range.start.line + 1}`)),
+        ...(result.symbols.length > 60 ? [`  … ${result.symbols.length - 60} more symbol(s) not shown`] : []),
       ].join('\n')
     }
     case 'stats':
@@ -479,10 +483,16 @@ async function runOperation(index, operation, args, workspaceRoot) {
       const file = workspaceRelative(workspaceRoot, requireFile(args))
       const chunks = index.chunk(file)
       if (chunks.length === 0) return `No chunks for ${file}`
-      return JSON.stringify(chunks.slice(0, 80).map(chunk => ({
+      const shown = chunks.slice(0, 80)
+      return JSON.stringify({
+        file,
+        truncated: chunks.length > shown.length,
+        totalChunks: chunks.length,
+        chunks: shown.map(chunk => ({
         ...chunk,
         text: chunk.text.length > 4000 ? `${chunk.text.slice(0, 4000)}\n… (truncated)` : chunk.text,
-      })), null, 2)
+        })),
+      }, null, 2)
     }
     default:
       throw new Error(`Unknown code_map operation: ${String(operation)}`)
@@ -503,17 +513,20 @@ function formatCallers(result) {
     lines.push('  (none)')
     return lines.join('\n')
   }
+  if (result.callers.length === 0) {
+    lines.push(`Callers: ${result.total}, showing 0`)
+    lines.push(`Note: offset=${result.offset} is past the end of ${result.total} caller(s).`)
+    return lines.join('\n')
+  }
   const start = result.offset
   const end = Math.min(result.offset + result.callers.length - 1, result.total)
   lines.push(`Callers: ${result.total}, showing ${start}-${end}`)
-  if (result.callers.length === 0) lines.push('  (none)')
   for (const item of result.callers) {
     const condition = item.edge.condition === undefined ? '' : ` ${item.edge.condition}`
     lines.push(`  ${item.symbol.name} (${item.symbol.kind}) ${item.symbol.file}:${item.symbol.range.start.line + 1} [${item.edge.kind}]${condition}`)
   }
   // Three-state pagination note, matching the reference's find_callers output.
-  if (result.callers.length === 0) lines.push(`Note: showing callers 0 of ${result.total} - end of results.`)
-  else if (end >= result.total) lines.push(`Note: showing callers ${start}-${end} of ${result.total} - end of results.`)
+  if (end >= result.total) lines.push(`Note: showing callers ${start}-${end} of ${result.total} - end of results.`)
   else lines.push(`Note: showing callers ${start}-${end} of ${result.total}. Use offset=${end + 1} to continue.`)
   return lines.join('\n')
 }
@@ -576,15 +589,23 @@ function formatRoles(result) {
     if (role.members > 0) lines.push(`    members: ${role.members}`)
   }
   lines.push(`Interactions: ${result.interactions.length}`)
-  for (const interaction of result.interactions.slice(0, 80)) {
+  const interactions = result.interactions.slice(0, 80)
+  for (const interaction of interactions) {
     const condition = interaction.condition === undefined ? '' : ` (${interaction.condition})`
     lines.push(`  ${interaction.from} -> ${interaction.to} [${interaction.kind}]${condition} ${interaction.fromFile}:${interaction.line}`)
   }
+  if (result.interactions.length > interactions.length) {
+    lines.push(`  … ${result.interactions.length - interactions.length} more interaction(s) not shown`)
+  }
   lines.push(`Entry points: ${result.entryPoints.length}`)
-  for (const entry of result.entryPoints.slice(0, 40)) lines.push(`  ${entry.name} ${entry.file}:${entry.line}`)
+  const entries = result.entryPoints.slice(0, 40)
+  for (const entry of entries) lines.push(`  ${entry.name} ${entry.file}:${entry.line}`)
+  if (result.entryPoints.length > entries.length) lines.push(`  … ${result.entryPoints.length - entries.length} more entry point(s) not shown`)
   if (result.skipped.length > 0) {
     lines.push(`Skipped: ${result.skipped.length}`)
-    for (const skipped of result.skipped.slice(0, 10)) lines.push(`  ${skipped}`)
+    const skippedShown = result.skipped.slice(0, 10)
+    for (const skipped of skippedShown) lines.push(`  ${skipped}`)
+    if (result.skipped.length > skippedShown.length) lines.push(`  … ${result.skipped.length - skippedShown.length} more skipped file(s) not shown`)
   }
   return lines.join('\n')
 }

@@ -46,7 +46,7 @@ Runs `git status`, diffs each changed file's symbols against `HEAD` (added, remo
 
 ### `generate_tests`
 
-Builds a test skeleton from the same control-flow report as `code_map operation=control_flow`: one case per branch edge, loop entry and skip, throw path, and optional boundary comparisons (plus empty/zero inputs). Supports TypeScript/JavaScript (vitest or jest), Python (pytest), Go, and Rust. Starter code only; assertions must be filled in and run.
+Builds a test skeleton from the same control-flow report as `code_map operation=control_flow`: one case per branch edge, loop entry and skip, throw path, and optional boundary comparisons (plus empty/zero inputs). Supports TypeScript/JavaScript (vitest or jest), Python (pytest), Go, and Rust. The skeleton compiles but fails with a TODO until the assertions are filled in and run.
 
 ### `goal_graph`
 
@@ -57,7 +57,7 @@ Turns the requirement into an implementable target graph and verifies it against
 - `check`: closure (role carriers, interaction methods, AC coverage, a scheduled task for every created or deleted file, acyclic dependencies).
 - `plan`: dependency-ordered execution plan; deletions are deferred to the end in reverse dependency order.
 - `graph`: render the target graph. `format=mermaid|svg|both` (default `both`): `mermaid` returns flowchart text; `svg` writes an openable SVG diagram and returns its path; `both` returns both. `path` sets a workspace output path (defaults to the code-map state directory). Styling: create green, modify amber, delete red. **Inline rendering**: results also carry `presentationMeta.graph`, and the client `goal_graph` card draws the graph itself (no Mermaid runtime, no file to open); a `verify` result shows verified / mismatch / not_started on the card.
-- `verify`: index and AST check; each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method under a different carrier). Files must be indexed unless marked for deletion, role carriers must be class/interface declarations, methods must exist under their carrier, deletion targets must be gone, and roles sharing an interaction must be connected by a call path. `write` records whether each file already existed, so `create` on a pre-existing file is a mismatch. Only a fully ok graph verifies.
+- `verify`: index and AST check; each check resolves to ok, not_started (the target symbol is not declared yet), or mismatch (the code contradicts the graph, e.g. a method under a different carrier). Source files must be indexed unless marked for deletion; non-source files are checked on disk. Role carriers must be class, interface, function, or method declarations, methods must exist under their carrier, deletion targets must be gone from disk and the index, and roles sharing an interaction must be connected by a call path. `write` records whether each file already existed on disk, so `create` on a pre-existing file is a mismatch. Only a fully ok graph verifies.
 
 The **Code agent** preset implements the reference agent's loop on top of it: clarify the requirement, write and check the goal graph, get an independent plan review, present it through plan mode, build the execution plan, implement the graph's nodes in dependency order, verify the graph, run project tests, request an independent review, and report the graph visually. Completion evidence is a verified graph plus passing tests.
 
@@ -126,6 +126,7 @@ TypeScript, TSX, JavaScript/JSX, Python, Go, Rust, Java, Kotlin, C, C++, Ruby, P
 - Resolution runs synchronously in the host process. A large first index or a full re-resolve can block the session for seconds; ordinary edits re-resolve only the edited files.
 - External package symbols are upserted and never garbage-collected, so that table grows with the number of distinct `package.symbol` pairs in the workspace.
 - Cross-file resolution uses same-file, carrier, import-scope, then unique-global matching; ambiguous names produce no edge.
+- Import bindings are extracted for TypeScript/JavaScript, Python, Go, Rust, Java, Kotlin, and PHP; heritage edges are extracted for TS/JS, Python, Java, Kotlin, Ruby, PHP, and C++. Ruby `require`, C/C++ `#include`, and Bash/PowerShell `source` are not import-scope bindings.
 - Only module-level variables and constants enter the symbol table; locals are skipped because they dominate large repositories without helping navigation.
 - Named-package imports become package external edges (resolved versions annotate the symbol as `package@version`); unattributable bare calls are recorded as `<global>`. Edges are filtered by declaration only when the workspace has a recognized manifest (package.json/pyproject/go.mod/Cargo.toml/pom/gradle); without one, all external edges are kept.
 - Test/fixture call edges are skipped by default (`indexTestCalls: false`) because they dominate volume; their symbols remain indexed.

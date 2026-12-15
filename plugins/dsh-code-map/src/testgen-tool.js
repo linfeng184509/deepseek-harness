@@ -7,12 +7,14 @@
  * point; assertions must be filled in and run.
  */
 
+import { basename } from 'node:path'
+
 const FRAMEWORKS = ['vitest', 'jest', 'pytest', 'go', 'rust']
 const MAX_CASES = 40
 
 export const GENERATE_TESTS_DESCRIPTION = `Generate a test skeleton from one symbol's control-flow report.
 
-Each control-flow branch and loop edge becomes a test case, each throw site becomes an error-path case, and coverage_goal=boundary adds comparison boundaries plus empty and zero inputs. The result is starter code: arrange/act/expect bodies are placeholders, and assertions must be filled in and run.
+Each control-flow branch and loop edge becomes a test case, each throw site becomes an error-path case, and coverage_goal=boundary adds comparison boundaries plus empty and zero inputs. The result is compile-valid starter code: each generated test fails with a TODO until its arrange/act/expect body is filled in and run.
 
 The report is the same one code_map operation=control_flow returns: blocks, edges, calls, returns, throws, and metrics. Use control_flow directly when you need the raw structure. Supports TypeScript/JavaScript (vitest or jest), Python (pytest), Go (go test), and Rust (cargo test).`
 
@@ -127,13 +129,14 @@ export function casesFromControlFlow(report, coverageGoal = 'branches') {
  * @returns {string} Test source.
  */
 function skeleton(options) {
-  const { name, file, framework, cases, params, report } = options
-  const importPath = file.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs)$/, '')
+  const { name, file, framework, cases, params, report, packageName } = options
+  const stem = file.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs)$/, '')
+  const moduleName = basename(stem)
   const identifier = safeIdentifier(name)
   const argumentNote = params.length === 0 ? 'no arguments' : params.join(', ')
   const flowLine = `control flow: ${report.blocks.length} blocks, ${report.edges.length} edges, ${report.calls.length} call(s), ${report.returns.length} return(s), ${report.throws.length} throw(s)`
   if (framework === 'pytest') {
-    const lines = [`from ${importPath.replace(/\//g, '.')} import ${name}`, '', `# ${flowLine}`]
+    const lines = [`from ${safeIdentifier(moduleName)} import ${name}`, '', `# ${flowLine}`]
     for (const [index, testCase] of cases.entries()) {
       lines.push('')
       lines.push(`def test_${identifier}_${index + 1}():`)
@@ -142,21 +145,19 @@ function skeleton(options) {
       lines.push('    # arrange')
       lines.push(testCase.kind === 'throw'
         ? `    # act: with pytest.raises(Exception): ${name}(${argumentNote})`
-        : `    # act: replace the call with ${name}(${argumentNote})`)
-      lines.push(`    result = ${name}()`)
-      lines.push('    # assert')
-      lines.push(testCase.kind === 'throw' ? '    assert result' : '    assert result is not None')
+        : `    # act: result = ${name}(${argumentNote})`)
+      lines.push("    raise NotImplementedError('TODO: implement this test')")
     }
     return lines.join('\n')
   }
   if (framework === 'go') {
     const title = identifier.charAt(0).toUpperCase() + identifier.slice(1)
-    const lines = ['package main', '', 'import "testing"', '', `// ${flowLine}`]
+    const lines = [`package ${packageName ?? 'main'}`, '', 'import "testing"', '', `// ${flowLine}`]
     for (const [index, testCase] of cases.entries()) {
       lines.push('', `func Test${title}${index + 1}(t *testing.T) {`)
       lines.push(`\t// ${testCase.goal}`)
       lines.push(`\t// ${testCase.detail}`)
-      lines.push('\tt.Log("TODO: assert")')
+      lines.push('\tt.Fatal("TODO: implement this test")')
       lines.push('}')
     }
     return lines.join('\n')
@@ -167,14 +168,14 @@ function skeleton(options) {
       lines.push('', '    #[test]', `    fn ${identifier}_${index + 1}() {`)
       lines.push(`        // ${testCase.goal}`)
       lines.push(`        // ${testCase.detail}`)
-      lines.push('        // assert!(...)')
+      lines.push('        panic!("TODO: implement this test");')
       lines.push('    }')
     }
     lines.push('}')
     return lines.join('\n')
   }
   const lines = [
-    `import { ${name} } from '${importPath}'`,
+    `import { ${name} } from './${moduleName}'`,
     '',
     `// ${flowLine}`,
     `describe('${escapeQuote(name)}', () => {`,
@@ -187,11 +188,8 @@ function skeleton(options) {
     lines.push(isThrow
       ? `    // act: expect(() => ${name}(${argumentNote})).toThrow()`
       : `    // act: const result = ${name}(${argumentNote})`)
-    lines.push(isThrow ? '    const thrown: unknown = undefined' : '    const result: unknown = undefined')
-    lines.push(isThrow
-      ? '    // TODO: build the failing input, then assert the thrown type or message.'
-      : '    // TODO: replace the result with the real call, then assert its behavior.')
-    lines.push(isThrow ? '    expect(thrown).toBeDefined()' : '    expect(result).toBeDefined()')
+    lines.push('    // assert: replace this placeholder with the expected behavior.')
+    lines.push("    throw new Error('TODO: implement this test')")
     lines.push('  })')
   }
   lines.push('})')
@@ -244,7 +242,12 @@ export function createGenerateTestsTool({ ctx, indexFor }) {
             ? 'rust'
             : 'vitest')
       const params = report.parameters ?? []
-      const code = skeleton({ name: report.symbol.name, file, framework, cases, params, report })
+      let packageName
+      if (framework === 'go') {
+        const source = index.loadTree(file)?.source ?? ''
+        packageName = source.match(/^\s*package\s+([A-Za-z_]\w*)/m)?.[1] ?? 'main'
+      }
+      const code = skeleton({ name: report.symbol.name, file, framework, cases, params, report, packageName })
       const parseError = report.diagnostics.some(diagnostic => diagnostic.code === 'parse_error')
       const branchCases = cases.filter(testCase => testCase.kind === 'branch' || testCase.kind === 'loop').length
       const confidence = parseError
@@ -259,6 +262,7 @@ export function createGenerateTestsTool({ ctx, indexFor }) {
         ...(result.matchedBySubstring === true ? [`Note: matched "${report.symbol.name}" by substring, not an exact symbol name.`] : []),
         `Coverage goal: ${goal}`,
         `Framework: ${framework}`,
+        'Skeletons are compile-valid placeholders that fail with a TODO until filled in.',
         `Parameters: ${params.length === 0 ? 'none' : params.join(', ')}`,
         `Control flow: ${report.blocks.length} blocks, ${report.edges.length} edges, ${branchCases} branch case(s), ${report.returns.length} return(s), ${report.throws.length} throw(s), cyclomatic=${report.metrics.cyclomaticComplexity}`,
         `Calls: ${callSummary === '' ? 'none' : callSummary}`,

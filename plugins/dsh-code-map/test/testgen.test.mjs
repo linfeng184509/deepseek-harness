@@ -139,3 +139,37 @@ test('ambiguous and missing symbols are refused', async () => {
     await cleanup()
   }
 })
+
+test('nested JavaScript skeletons import relatively and contain no TypeScript annotations', async () => {
+  const { tool, cleanup } = await withTool({
+    'src/greet.js': 'export function greet(name) {\n  if (!name) {\n    throw new Error("name required")\n  }\n  return name\n}\n',
+  })
+  try {
+    const output = await tool.execute({ file_path: 'src/greet.js', symbol_name: 'greet' }, { agent: { id: 's' }, signal })
+    assert.match(output, /from '\.\/greet'/)
+    assert.match(output, /throw new Error\('TODO: implement this test'\)/)
+    assert.doesNotMatch(output, /: unknown/)
+    const code = output.slice(output.indexOf('\n---\n') + 5)
+    const tree = await parseSource(languageForPath('sample.test.js'), code)
+    try {
+      assert.equal(tree.rootNode.hasError, false, code)
+    } finally {
+      tree.delete()
+    }
+  } finally {
+    await cleanup()
+  }
+})
+
+test('Go skeletons use the source package name', async () => {
+  const { tool, cleanup } = await withTool({
+    'svc/run.go': 'package svc\n\nfunc run(value int) int {\n\tif value > 0 {\n\t\treturn value\n\t}\n\treturn 0\n}\n',
+  })
+  try {
+    const output = await tool.execute({ file_path: 'svc/run.go', symbol_name: 'run' }, { agent: { id: 's' }, signal })
+    assert.match(output, /package svc/)
+    assert.match(output, /t\.Fatal\("TODO: implement this test"\)/)
+  } finally {
+    await cleanup()
+  }
+})
