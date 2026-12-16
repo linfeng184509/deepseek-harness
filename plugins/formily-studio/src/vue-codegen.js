@@ -146,6 +146,7 @@ export function toVueCode(model, options = {}) {
     ...(hasCustomComponents ? ["import { customComponents } from '../components'"] : []),
     ...(hasStore ? ["import { useAppStore } from '../stores/app'"] : []),
     ...(hasApi && useSharedHttp ? ["import { apiRequest as httpRequest } from '../services/http'", "import type { ApiRequestOptions } from '../services/http'"] : []),
+    ...(hasApi && !useSharedHttp ? ["import axios from 'axios'"] : []),
     '',
     ...(unsupported.length === 0 ? [] : [`// Register these components in src/components/index.ts: ${unsupported.join(', ')}`]),
     `const schema = ${JSON.stringify(codeSchema, null, 2)}`,

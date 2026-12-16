@@ -41,6 +41,7 @@ Use \`formily_edit\` to create or update one Formily JSON Schema form and \`form
 - Formily JS functions such as createEffect callbacks or custom validator/reaction functions are not JSON. Use expression strings in x-reactions/x-validator or add the functions in the generated React/Vue code.
 - Use \`set-form-effects {code}\` to store JavaScript effects code for the generated React/Vue component. The code is inserted inside \`createForm({ effects(form) { ... } })\` with the Formily effect hooks available; the designer preview executes x-reactions expressions, while arbitrary JS effects run in the generated app.
 - When the user provides a REST API website address, call \`formily_api {form, url}\` to fetch its OpenAPI/Swagger document. The tool stores the base URL and endpoint summary in the form and returns the endpoints; use \`search\` to narrow the list. Bind the correct endpoint to the interaction with \`upsert-field apiOptions\` for option loading or \`set-api-submit\` for form submission. Custom interactions can use \`extra\`/\`reactions\` expressions that call \`$api({...})\`; \`$api\` and \`$self\` are available in x-reactions expressions. The designer preview and generated React/Vue code provide \`$api\` with the stored base URL and headers.
+- API-enabled generated form components import axios; install axios when using a standalone React/Vue artifact. Generated frontend projects include axios and route form API calls through \`src/services/http.ts\`.
 
 ### REST API integration
 
@@ -71,7 +72,7 @@ Use \`formily_edit\` to create or update one Formily JSON Schema form and \`form
 
 const PROJECT_GUIDANCE = `## Formily frontend projects
 
-Use \`formily_project\` to create and manage a standalone Vite + TypeScript frontend project for the workspace forms. Choose \`framework: "react"\` (React 18 + antd 4 + @formily/antd + Zustand) or \`framework: "vue"\` (Vue 3 + Element Plus + @formily/vue + @formily/element-plus + Pinia). The generated project includes a layout, a sidebar menu, a route per form, a registry in \`src/forms/registry.ts\`, and a state store (\`src/store/app.ts\` for React, \`src/stores/app.ts\` for Vue). It also includes a shared HTTP client in \`src/services/http.ts\`, a WebSocket client in \`src/services/websocket.ts\`, and framework routing (react-router-dom or vue-router).
+Use \`formily_project\` to create and manage a standalone Vite + TypeScript frontend project for the workspace forms. Choose \`framework: "react"\` (React 18 + antd 4 + @formily/antd + Zustand) or \`framework: "vue"\` (Vue 3 + Element Plus + @formily/vue + @formily/element-plus + Pinia). The generated project includes a layout, a sidebar menu, a route per form, a registry in \`src/forms/registry.ts\`, and a state store (\`src/store/app.ts\` for React, \`src/stores/app.ts\` for Vue). It also includes an axios-based shared HTTP client in \`src/services/http.ts\`, a WebSocket client in \`src/services/websocket.ts\`, and framework routing (react-router-dom or vue-router).
 
 ### Actions
 
@@ -91,7 +92,7 @@ Use \`formily_project\` to create and manage a standalone Vite + TypeScript fron
 2. Call \`install\` to install dependencies.
 3. Call \`build\` to verify the generated frontend; fix any TypeScript or build errors before reporting success.
 4. After editing a form, call \`sync\` to update \`src/forms/<id>.tsx\` (React) or \`src/forms/<id>.vue\` (Vue) and the registry. Forms are regenerated from the current workspace model, so do not hand-edit the generated component unless the user asks for custom code.
-5. The React project uses React 18, antd 4, @formily/antd 2.3.7, @formily/core 2.3.7, @formily/react 2.3.7, Zustand, react-router-dom, Vite, and TypeScript. The Vue project uses Vue 3, Element Plus, @formily/vue 2.3.7, @formily/element-plus 1.1.0, Pinia, vue-router, Vite, and TypeScript. Generated forms sync values by form id, record submission state in the store, and use \`src/services/http.ts\` for API calls. Use \`src/services/websocket.ts\` with the React \`useWebSocket\` hook (\`src/hooks/useWebSocket.ts\`) or Vue composable (\`src/composables/useWebSocket.ts\`) for live connections. Run the dev server with the project's \`npm run dev\` command.
+5. The React project uses React 18, antd 4, @formily/antd 2.3.7, @formily/core 2.3.7, @formily/react 2.3.7, Zustand, axios, react-router-dom, Vite, and TypeScript. The Vue project uses Vue 3, Element Plus, @formily/vue 2.3.7, @formily/element-plus 1.1.0, Pinia, axios, vue-router, Vite, and TypeScript. Generated forms sync values by form id, record submission state in the store, and use the axios-based \`src/services/http.ts\` for API calls. Use \`src/services/websocket.ts\` with the React \`useWebSocket\` hook (\`src/hooks/useWebSocket.ts\`) or Vue composable (\`src/composables/useWebSocket.ts\`) for live connections. Run the dev server with the project's \`npm run dev\` command.
 6. For a third-party component library, call \`register-component\` with the component name, module specifier, and export name, then use that component name in the form schema (via \`upsert-field\` or \`set-schema\`). The designer preview warns for components it cannot render, but the generated React/Vue project renders them through the custom component map.
 7. The form panel remains the visual designer; use \`formily_project\` to manage the frontend application that hosts the forms.`
 
@@ -528,10 +529,15 @@ async function editForm(ctx, cwd, settings, formId, ops, store) {
  * Mount the Formily tools and, when the deployment serves a Web GUI, the
  * read-only state and download routes the panel uses.
  * @param ctx - host plugin context.
- * @param config - `{ directory?: string }`, relative to the Session working directory.
+ * @param config - `{ directory?: string, baseUrl?: string }`. `directory` is relative to the Session working directory; `baseUrl` is an http(s) URL or a path starting with `/` used as the API fallback and project default.
  */
 export function apply(ctx, config) {
   const settings = { directory: typeof config?.directory === 'string' && config.directory.trim() !== '' ? config.directory.trim() : 'formily' }
+  const baseUrl = typeof config?.baseUrl === 'string' && config.baseUrl.trim() !== '' ? config.baseUrl.trim() : ''
+  if (baseUrl !== '' && !/^https?:\/\//.test(baseUrl) && !baseUrl.startsWith('/')) {
+    throw new Error('formily-studio config.baseUrl must be an http(s) URL or a path starting with /')
+  }
+  settings.baseUrl = baseUrl
   if (settings.directory.includes('..') || settings.directory.startsWith('/') || /^[A-Za-z]:/.test(settings.directory)) {
     throw new Error(`formily-studio config.directory must be a relative directory inside the workspace: ${settings.directory}`)
   }
@@ -734,7 +740,7 @@ export function apply(ctx, config) {
       if (args?.headers !== undefined && !isPlainObject(args.headers)) throw new Error('headers must be an object')
       if (args?.baseUrl !== undefined && typeof args.baseUrl !== 'string') throw new Error('baseUrl must be a string')
       try {
-        const summary = await fetchApiSummary(url, { baseUrl: args?.baseUrl, headers: args?.headers })
+        const summary = await fetchApiSummary(url, { baseUrl: args?.baseUrl, fallbackBaseUrl: settings.baseUrl, headers: args?.headers })
         const next = {
           ...model,
           api: { ...(isPlainObject(model.api) ? model.api : {}), ...summary.api },
@@ -794,6 +800,7 @@ export function apply(ctx, config) {
           name: args?.name,
           includeForms: args?.includeForms,
           framework: args?.framework,
+          baseUrl: settings.baseUrl,
           formDir,
         })
         return {

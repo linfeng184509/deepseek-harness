@@ -15,7 +15,9 @@ const PROJECT_MANIFEST = '.formily-project.json'
 const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn'])
 const FRAMEWORKS = new Set(['react', 'vue'])
 
-const HTTP_SERVICE = `export type ApiRequestOptions = {
+const HTTP_SERVICE = `import axios from 'axios'
+
+export type ApiRequestOptions = {
   baseUrl?: string
   method?: string
   path?: string
@@ -27,29 +29,36 @@ const HTTP_SERVICE = `export type ApiRequestOptions = {
 
 export const defaultApiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
 
+export const http = axios.create({
+  timeout: 30000,
+})
+
+http.interceptors.request.use(config => {
+  // Add authentication headers or other request interceptors here.
+  return config
+})
+
+http.interceptors.response.use(
+  response => response,
+  error => Promise.reject(error),
+)
+
 export async function apiRequest(options: ApiRequestOptions = {}) {
   let path = typeof options.path === 'string' ? options.path : ''
   for (const [key, value] of Object.entries(options.params || {})) {
     if (value !== undefined && value !== null) path = path.split('{' + key + '}').join(encodeURIComponent(String(value)))
   }
-  const url = new URL(path, options.baseUrl || defaultApiBaseUrl || window.location.origin)
-  for (const [key, value] of Object.entries(options.query || {})) {
-    if (value !== undefined && value !== null) url.searchParams.set(key, String(value))
-  }
-  const method = typeof options.method === 'string' ? options.method.toUpperCase() : 'GET'
-  const headers: Record<string, string> = { ...(options.headers || {}) }
-  const init: RequestInit = { method, headers }
-  if (options.body !== undefined) {
-    if (!Object.keys(headers).some(key => key.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json'
-    init.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body)
-  }
-  const response = await fetch(url, init)
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '')
-    throw new Error('API ' + response.status + (detail ? ': ' + detail.slice(0, 200) : ''))
-  }
-  const contentType = response.headers.get('content-type') || ''
-  return contentType.includes('application/json') ? response.json() : response.text()
+  const base = options.baseUrl || defaultApiBaseUrl || window.location.origin
+  const absoluteBase = /^https?:\\/\\//.test(base) ? base : new URL(base, window.location.origin).toString()
+  const url = new URL(path, absoluteBase)
+  const response = await http.request({
+    url: url.toString(),
+    method: typeof options.method === 'string' ? options.method.toUpperCase() : 'GET',
+    headers: options.headers,
+    params: options.query,
+    data: options.body,
+  })
+  return response.data
 }
 `
 
@@ -265,7 +274,7 @@ export function projectDirectory(cwd, directory) {
   return resolved
 }
 
-function reactTemplateFiles(name) {
+function reactTemplateFiles(name, baseUrl = '') {
   return {
     'package.json': `${JSON.stringify({
       name,
@@ -283,6 +292,7 @@ function reactTemplateFiles(name) {
         '@formily/core': '2.3.7',
         '@formily/react': '2.3.7',
         antd: '4.22.8',
+        axios: '1.22.0',
         react: '18.3.1',
         'react-dom': '18.3.1',
         'react-is': '18.3.1',
@@ -363,7 +373,7 @@ dist
 *.local
 .DS_Store
 `,
-    '.env.example': `VITE_API_BASE_URL=http://localhost:3000
+    '.env.example': `VITE_API_BASE_URL=${baseUrl || 'http://localhost:3000'}
 `,
     'src/vite-env.d.ts': `/// <reference types="vite/client" />
 `,
@@ -529,14 +539,14 @@ Forms live in \`src/forms\` and are registered in \`src/forms/registry.ts\`. Thi
 
 State management uses Zustand in \`src/store/app.ts\`. Generated forms sync their values by form id and record submission state.
 
-Routing uses \`react-router-dom\`. Network requests use \`src/services/http.ts\` (\`apiRequest\`). WebSocket support is in \`src/services/websocket.ts\` and \`src/hooks/useWebSocket.ts\`.
+Routing uses \`react-router-dom\`. Network requests use axios via \`src/services/http.ts\` (\`http\` and \`apiRequest\`). WebSocket support is in \`src/services/websocket.ts\` and \`src/hooks/useWebSocket.ts\`.
 
 Copy \`.env.example\` to \`.env\` and set \`VITE_API_BASE_URL\` to change the default API base URL.
 `,
   }
 }
 
-function vueTemplateFiles(name) {
+function vueTemplateFiles(name, baseUrl = '') {
   return {
     'package.json': `${JSON.stringify({
       name,
@@ -553,6 +563,7 @@ function vueTemplateFiles(name) {
         '@formily/core': '2.3.7',
         '@formily/element-plus': '1.1.0',
         '@formily/vue': '2.3.7',
+        axios: '1.22.0',
         'element-plus': '2.14.9',
         pinia: '4.1.0',
         vue: '3.5.47',
@@ -611,7 +622,7 @@ dist
 *.local
 .DS_Store
 `,
-    '.env.example': `VITE_API_BASE_URL=http://localhost:3000
+    '.env.example': `VITE_API_BASE_URL=${baseUrl || 'http://localhost:3000'}
 `,
     'src/vite-env.d.ts': `/// <reference types="vite/client" />
 `,
@@ -801,15 +812,15 @@ Forms live in \`src/forms\` and are registered in \`src/forms/registry.ts\`. Thi
 
 State management uses Pinia in \`src/stores/app.ts\`. Generated forms sync their values by form id and record submission state.
 
-Routing uses \`vue-router\`. Network requests use \`src/services/http.ts\` (\`apiRequest\`). WebSocket support is in \`src/services/websocket.ts\` and \`src/composables/useWebSocket.ts\`.
+Routing uses \`vue-router\`. Network requests use axios via \`src/services/http.ts\` (\`http\` and \`apiRequest\`). WebSocket support is in \`src/services/websocket.ts\` and \`src/composables/useWebSocket.ts\`.
 
 Copy \`.env.example\` to \`.env\` and set \`VITE_API_BASE_URL\` to change the default API base URL.
 `,
   }
 }
 
-function templateFiles(name, framework) {
-  return framework === 'vue' ? vueTemplateFiles(name) : reactTemplateFiles(name)
+function templateFiles(name, framework, baseUrl = '') {
+  return framework === 'vue' ? vueTemplateFiles(name, baseUrl) : reactTemplateFiles(name, baseUrl)
 }
 
 async function writeFiles(root, files) {
@@ -939,7 +950,7 @@ export async function createProject(cwd, options = {}) {
     throw new Error(`project directory already exists and is not empty: ${projectDir}`)
   }
   await fsp.mkdir(projectDir, { recursive: true })
-  await writeFiles(projectDir, templateFiles(name, framework))
+  await writeFiles(projectDir, templateFiles(name, framework, options.baseUrl))
   await fsp.writeFile(path.join(projectDir, PROJECT_MANIFEST), `${JSON.stringify({ framework }, null, 2)}\n`, 'utf8')
   const integrated = options.includeForms === false ? [] : (await syncProject(projectDir, options.formDir)).selected
   return { directory: projectDir, name, framework, integrated }
@@ -1041,7 +1052,7 @@ export async function projectStatus(projectDir, formDir) {
     `Framework: ${framework}`,
     `State management: ${framework === 'vue' ? 'Pinia' : 'Zustand'}`,
     `Routing: ${framework === 'vue' ? 'vue-router' : 'react-router-dom'}`,
-    'Network: src/services/http.ts',
+    'Network: axios (src/services/http.ts)',
     'WebSocket: src/services/websocket.ts',
     `Integrated forms (${integrated.length}): ${integrated.length === 0 ? 'none' : integrated.join(', ')}`,
     ...(missing.length > 0 ? [`Workspace forms not yet integrated: ${missing.join(', ')}`] : []),
@@ -1087,6 +1098,6 @@ export async function runProjectCommand(projectDir, packageManager, action) {
 }
 
 /** Return the generated project template files for tests and inspection. */
-export function projectTemplateFiles(name, framework = 'react') {
-  return templateFiles(packageName(name), framework)
+export function projectTemplateFiles(name, framework = 'react', baseUrl = '') {
+  return templateFiles(packageName(name), framework, baseUrl)
 }

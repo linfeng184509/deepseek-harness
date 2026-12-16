@@ -1,4 +1,5 @@
 import React from 'react'
+import axios from 'axios'
 
 // The embedded Vue designer is a page singleton: a client reload reuses its
 // mounted container and engine instead of importing the cached module again.
@@ -339,32 +340,20 @@ function createDesignerController() {
       for (const [key, value] of Object.entries(isRecord(options.params) ? options.params : {})) {
         if (value !== undefined && value !== null) path = path.replaceAll(`{${key}}`, encodeURIComponent(String(value)))
       }
-      const url = new URL(path, baseUrl || window.location.origin)
-      for (const [key, value] of Object.entries(isRecord(options.query) ? options.query : {})) {
-        if (value !== undefined && value !== null) url.searchParams.set(key, String(value))
-      }
-      const method = typeof options.method === 'string' ? options.method.toUpperCase() : 'GET'
-      const headers = {
-        ...(isRecord(config.headers) ? config.headers : {}),
-        ...(isRecord(options.headers) ? options.headers : {}),
-      }
-      const init = { method, headers }
-      if (options.body !== undefined) {
-        if (!Object.keys(headers).some(key => key.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json'
-        init.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body)
-      }
-      const response = await fetch(url, init)
-      if (!response.ok) {
-        let detail = ''
-        try {
-          detail = await response.text()
-        } catch (error) {
-          void error
-        }
-        throw new Error(`API ${response.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`)
-      }
-      const contentType = response.headers.get('content-type') || ''
-      return contentType.includes('application/json') ? response.json() : response.text()
+      const base = baseUrl || window.location.origin
+      const absoluteBase = /^https?:\/\//.test(base) ? base : new URL(base, window.location.origin).toString()
+      const url = new URL(path, absoluteBase)
+      const response = await axios.request({
+        url: url.toString(),
+        method: typeof options.method === 'string' ? options.method.toUpperCase() : 'GET',
+        headers: {
+          ...(isRecord(config.headers) ? config.headers : {}),
+          ...(isRecord(options.headers) ? options.headers : {}),
+        },
+        params: isRecord(options.query) ? options.query : undefined,
+        data: options.body,
+      })
+      return response.data
     },
     installSaveHook() {
       api.saveHook = payload => {

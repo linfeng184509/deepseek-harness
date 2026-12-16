@@ -6,12 +6,29 @@ import path from 'node:path'
 import { transform } from 'esbuild'
 
 import { apply } from '../index.js'
+import { fetchApiSummary } from '../src/api.js'
+import { projectTemplateFiles } from '../src/project.js'
 
 const dir = await mkdtemp(path.join(os.tmpdir(), 'formily-studio-host-'))
 const tools = []
 const cleanups = []
 const routes = []
 const apiServer = http.createServer((req, res) => {
+  if (req.url === '/openapi-no-servers.json') {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({
+      openapi: '3.0.0',
+      info: { title: 'No servers', version: '1.0.0' },
+      paths: {
+        '/ping': {
+          get: {
+            responses: { '200': { description: 'ok' } },
+          },
+        },
+      },
+    }))
+    return
+  }
   if (req.url === '/docs') {
     res.writeHead(200, { 'Content-Type': 'text/html' })
     res.end('<!doctype html><script>window.ui = SwaggerUIBundle({ url: "/openapi.json" })</script>')
@@ -286,6 +303,13 @@ try {
   assert.equal(apiModel.api.baseUrl, `${apiBase}/`)
   assert.equal(apiModel.api.documentUrl, `${apiBase}/openapi.json`)
   assert.equal(apiModel.api.endpoints.length, 2)
+  const fallbackSummary = await fetchApiSummary(`${apiBase}/openapi-no-servers.json`, { fallbackBaseUrl: 'http://fallback.example/api' })
+  assert.equal(fallbackSummary.api.baseUrl, 'http://fallback.example/api')
+  const fallbackTemplate = projectTemplateFiles('base-test', 'react', 'http://api.example.com')
+  assert.ok(fallbackTemplate['.env.example'].includes('http://api.example.com'))
+  const vueFallbackTemplate = projectTemplateFiles('base-test', 'vue', '/api')
+  assert.ok(vueFallbackTemplate['.env.example'].includes('VITE_API_BASE_URL=/api'))
+  assert.throws(() => apply({}, { baseUrl: 'ftp://invalid' }), /baseUrl/)
 
   const bound = await edit.execute({
     form: 'user-registration',
@@ -330,6 +354,11 @@ try {
   assert.ok(boundCode.includes('onAutoSubmit={onAutoSubmit}'))
   assert.ok(boundCode.includes('"x-reactions"'))
   await transform(boundCode, { loader: 'tsx', jsx: 'transform' })
+  assert.ok(boundCode.includes("import axios from 'axios'"))
+  assert.ok(boundCode.includes('axios.request'))
+  const boundVue = await readFile(bound.files.vue, 'utf8')
+  assert.ok(boundVue.includes("import axios from 'axios'"))
+  assert.ok(boundVue.includes('axios.request'))
 
   const project = await projectTool.execute({ action: 'create', directory: 'web-app', name: 'demo-web' }, exec)
   assert.ok(project.text.includes('Created Formily react frontend project'))
@@ -341,6 +370,7 @@ try {
   assert.equal(packageJson.dependencies.antd, '4.22.8')
   assert.equal(packageJson.dependencies.react, '18.3.1')
   assert.equal(packageJson.dependencies.zustand, '5.1.0')
+  assert.equal(packageJson.dependencies.axios, '1.22.0')
   const viteConfig = await readFile(path.join(projectDir, 'vite.config.ts'), 'utf8')
   assert.ok(viteConfig.includes('formilyAntdLess'))
   assert.ok(viteConfig.includes('javascriptEnabled: true'))
@@ -358,10 +388,13 @@ try {
   assert.ok(projectForm.includes('const onAutoSubmit = async'))
   assert.ok(projectForm.includes("import { apiRequest as httpRequest } from '../services/http'"))
   assert.ok(projectForm.includes('httpRequest({'))
+  assert.ok(!projectForm.includes("import axios from 'axios'"))
   const reactStore = await readFile(path.join(projectDir, 'src', 'store', 'app.ts'), 'utf8')
   assert.ok(reactStore.includes('useAppStore'))
   assert.ok((await readFile(path.join(projectDir, 'src', 'pages', 'FormPage.tsx'), 'utf8')).includes('setActiveForm'))
   assert.ok((await readFile(path.join(projectDir, 'src', 'services', 'http.ts'), 'utf8')).includes('export async function apiRequest'))
+  assert.ok((await readFile(path.join(projectDir, 'src', 'services', 'http.ts'), 'utf8')).includes("import axios from 'axios'"))
+  assert.ok((await readFile(path.join(projectDir, 'src', 'services', 'http.ts'), 'utf8')).includes('axios.create'))
   assert.ok((await readFile(path.join(projectDir, 'src', 'services', 'websocket.ts'), 'utf8')).includes('class WebSocketClient'))
   assert.ok((await readFile(path.join(projectDir, 'src', 'hooks', 'useWebSocket.ts'), 'utf8')).includes('export function useWebSocket'))
   assert.ok((await readFile(path.join(projectDir, 'src', 'pages', 'NotFoundPage.tsx'), 'utf8')).includes('Page not found'))
@@ -396,7 +429,7 @@ try {
   assert.ok(statusWithCustom.text.includes('Custom components: ThirdPartyButton'))
   assert.ok(statusWithCustom.text.includes('State management: Zustand'))
   assert.ok(statusWithCustom.text.includes('Routing: react-router-dom'))
-  assert.ok(statusWithCustom.text.includes('Network: src/services/http.ts'))
+  assert.ok(statusWithCustom.text.includes('Network: axios (src/services/http.ts)'))
   assert.ok(statusWithCustom.text.includes('WebSocket: src/services/websocket.ts'))
   const removedComponent = await projectTool.execute({ action: 'remove-component', directory: 'web-app', name: 'ThirdPartyButton' }, exec)
   assert.ok(removedComponent.text.includes('custom component map contains 0 component(s)'))
@@ -410,6 +443,7 @@ try {
   assert.equal(vuePackage.dependencies['@formily/element-plus'], '1.1.0')
   assert.equal(vuePackage.dependencies['element-plus'], '2.14.9')
   assert.equal(vuePackage.dependencies.pinia, '4.1.0')
+  assert.equal(vuePackage.dependencies.axios, '1.22.0')
   const vueForm = await readFile(path.join(vueDir, 'src', 'forms', 'user-registration.vue'), 'utf8')
   assert.ok(vueForm.includes('<template>'))
   assert.ok(vueForm.includes("from '@formily/vue'"))
@@ -425,11 +459,13 @@ try {
   assert.ok(vueForm.includes('const onAutoSubmit = async'))
   assert.ok(vueForm.includes("import { apiRequest as httpRequest } from '../services/http'"))
   assert.ok(vueForm.includes('httpRequest({'))
+  assert.ok(!vueForm.includes("import axios from 'axios'"))
   const vueStore = await readFile(path.join(vueDir, 'src', 'stores', 'app.ts'), 'utf8')
   assert.ok(vueStore.includes('defineStore'))
   assert.ok((await readFile(path.join(vueDir, 'src', 'main.ts'), 'utf8')).includes('createPinia'))
   assert.ok((await readFile(path.join(vueDir, 'src', 'pages', 'FormPage.vue'), 'utf8')).includes('setActiveForm'))
   assert.ok((await readFile(path.join(vueDir, 'src', 'services', 'http.ts'), 'utf8')).includes('export async function apiRequest'))
+  assert.ok((await readFile(path.join(vueDir, 'src', 'services', 'http.ts'), 'utf8')).includes("import axios from 'axios'"))
   assert.ok((await readFile(path.join(vueDir, 'src', 'services', 'websocket.ts'), 'utf8')).includes('class WebSocketClient'))
   assert.ok((await readFile(path.join(vueDir, 'src', 'composables', 'useWebSocket.ts'), 'utf8')).includes('export function useWebSocket'))
   assert.ok((await readFile(path.join(vueDir, 'src', 'pages', 'NotFoundPage.vue'), 'utf8')).includes('Page not found'))
@@ -454,6 +490,43 @@ try {
   assert.ok(vueComponents.includes("import type { Component } from 'vue'"))
   assert.ok(vueComponents.includes('Record<string, Component>'))
   assert.ok(vueComponents.includes('"ThirdPartyButton": CustomComponent0'))
+
+  const configuredTools = []
+  const configuredCtx = {
+    get(name) {
+      if (name === 'workingDirectory') return { defaultDirectory: dir, get: () => dir }
+      if (name === 'workspaceRegistry') return { list: () => [{ path: dir }] }
+      return undefined
+    },
+    effect(callback) {
+      return callback()
+    },
+    tools: {
+      register(definition) {
+        configuredTools.push(definition)
+        return () => {}
+      },
+    },
+    inject() {
+      return () => {}
+    },
+  }
+  apply(configuredCtx, { baseUrl: 'http://fallback.example' })
+  const configuredProject = configuredTools.find(tool => tool.name === 'formily_project')
+  const configuredCreated = await configuredProject.execute({
+    action: 'create',
+    directory: 'configured-app',
+    name: 'configured-app',
+    includeForms: false,
+  }, exec)
+  assert.ok(configuredCreated.text.includes('Created Formily react frontend project'))
+  assert.ok((await readFile(path.join(dir, 'configured-app', '.env.example'), 'utf8')).includes('VITE_API_BASE_URL=http://fallback.example'))
+  const configuredApi = configuredTools.find(tool => tool.name === 'formily_api')
+  const configuredInspect = configuredTools.find(tool => tool.name === 'formily_inspect')
+  const configuredApiResult = await configuredApi.execute({ form: 'user-registration', url: `${apiBase}/openapi-no-servers.json` }, exec)
+  assert.ok(configuredApiResult.text.includes('Base URL: http://fallback.example'))
+  const configuredApiDetail = await configuredInspect.execute({ form: 'user-registration', detail: 'api' }, exec)
+  assert.equal(JSON.parse(configuredApiDetail.text).baseUrl, 'http://fallback.example')
 
   await assert.rejects(
     () => projectTool.execute({ action: 'create', directory: 'web-app' }, exec),

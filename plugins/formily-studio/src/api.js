@@ -107,7 +107,7 @@ function summarizeEndpoint(document, pathName, method, operation) {
   }
 }
 
-function baseUrlFor(document, documentUrl, override) {
+function baseUrlFor(document, documentUrl, override, fallback) {
   if (typeof override === 'string' && override.trim() !== '') return override.trim()
   if (Array.isArray(document.servers) && isObject(document.servers[0]) && typeof document.servers[0].url === 'string') {
     return resolveUrl(document.servers[0].url, documentUrl)
@@ -116,6 +116,7 @@ function baseUrlFor(document, documentUrl, override) {
     const scheme = Array.isArray(document.schemes) && typeof document.schemes[0] === 'string' ? document.schemes[0] : new URL(documentUrl).protocol.replace(':', '')
     return `${scheme}://${document.host}${typeof document.basePath === 'string' ? document.basePath : ''}`
   }
+  if (typeof fallback === 'string' && fallback.trim() !== '') return fallback.trim()
   try {
     return new URL(documentUrl).origin
   } catch (error) {
@@ -206,7 +207,7 @@ export async function fetchApiSummary(url, options = {}) {
   if (!isObject(document) || (!isObject(document.paths) && document.openapi === undefined && document.swagger === undefined)) {
     throw new Error('The URL did not return an OpenAPI/Swagger document with paths')
   }
-  const baseUrl = baseUrlFor(document, documentUrl, options.baseUrl)
+  const baseUrl = baseUrlFor(document, documentUrl, options.baseUrl, options.fallbackBaseUrl)
   const endpoints = []
   let truncated = false
   for (const [pathName, pathItem] of Object.entries(isObject(document.paths) ? document.paths : {})) {

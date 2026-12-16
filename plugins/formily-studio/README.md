@@ -97,15 +97,47 @@
 
 运行时请求从浏览器发出，目标 REST API 需要允许设计器/前端页面的跨域访问（CORS）。`headers` 会保存在表单模型和生成的 React 代码中，请勿把长期有效的密钥提交到公共仓库。
 
+前端网络请求统一使用 axios：设计器预览的 `$api`、生成的独立表单组件和生成的前端项目都使用 axios。Host 侧的 `formily_api` 读取 OpenAPI 文档使用 Node 的 `fetch`，这是服务端获取 API 规范，不属于前端请求层。
+
+## baseUrl 配置
+
+baseUrl 分为三层，按以下方式配置：
+
+1. **表单级**（影响设计器预览和该表单的生成代码）
+   - 调用 `formily_api {form, url, baseUrl?}`。
+   - 优先级：工具 `baseUrl` > OpenAPI `servers[0].url` / Swagger `host + basePath` > 插件 `config.baseUrl` > API 文档 URL 的 origin。
+   - 结果保存在 `formily/<id>.json` 的 `api.baseUrl`；可用 `formily_inspect {form, detail: "api"}` 查看。
+2. **插件级**（作为回退和生成项目的默认值）
+   - 在 profile 的 Cordis 配置中给插件加 `config.baseUrl`：
+
+```yaml
+- insert:
+    - id: formily-studio
+      name: '@local/formily-studio'
+      config:
+        directory: formily
+        baseUrl: http://localhost:3000
+```
+
+   - 值可以是 `http(s)://...` 或 `/api` 这样的同源路径。
+   - 用途：API 文档没有声明 server 时作为 `formily_api` 的回退；生成新前端项目时写入 `.env.example` 的 `VITE_API_BASE_URL`。
+   - 修改配置后需要重新加载 profile/插件（或重启 DSH）。
+3. **生成的前端项目级**
+   - 复制项目的 `.env.example` 为 `.env`，修改 `VITE_API_BASE_URL`。
+   - `src/services/http.ts` 的 `apiRequest` 在没有显式 `baseUrl` 时使用它；也可以在调用时用 `apiRequest({ baseUrl: '...', ... })` 覆盖。
+   - 表单生成代码会把表单的 `api.baseUrl` 传给共享 `apiRequest`；只有表单级 baseUrl 为空时才回退到 `VITE_API_BASE_URL`。
+
+设计器预览使用表单的 `api.baseUrl`；如果表单还没有 API 配置，预览使用当前页面 origin。
+
 ## Formily 前端项目
 
 设计器负责表单本身；`formily_project` 负责表单所在的前端应用。它会生成一个独立的 Vite + TypeScript + Formily 项目，支持 React 和 Vue：
 
-- React：React 18、antd 4、`@formily/core`、`@formily/react`、`@formily/antd` 2.3.7、`react-router-dom`、Zustand；表单文件为 `src/forms/<id>.tsx`，状态存储在 `src/store/app.ts`。
-- Vue：Vue 3、Element Plus、`@formily/core`、`@formily/vue`、`@formily/element-plus` 1.1.0、`vue-router`、Pinia；表单文件为 `src/forms/<id>.vue`，状态存储在 `src/stores/app.ts`。
+- React：React 18、antd 4、`@formily/core`、`@formily/react`、`@formily/antd` 2.3.7、`react-router-dom`、Zustand、axios；表单文件为 `src/forms/<id>.tsx`，状态存储在 `src/store/app.ts`。
+- Vue：Vue 3、Element Plus、`@formily/core`、`@formily/vue`、`@formily/element-plus` 1.1.0、`vue-router`、Pinia、axios；表单文件为 `src/forms/<id>.vue`，状态存储在 `src/stores/app.ts`。
 - 两种框架都生成 `src/forms/registry.ts`、侧边菜单、每个表单的路由和布局；工作区同时生成 `<id>.tsx` 和 `<id>.vue` 两种组件代码。
 - 状态管理：React 使用 Zustand，Vue 使用 Pinia。Store 保存当前表单、按表单 id 索引的表单值、提交中状态和最近一次提交结果；生成的表单组件会同步值并记录提交结果，`FormPage` 会设置当前表单。
-- 网络请求：`src/services/http.ts` 提供共享的 `apiRequest`，支持 base URL、路径参数、查询参数、请求头、JSON body 和响应解析；项目表单的 API 调用使用这个共享客户端。`VITE_API_BASE_URL` 可配置默认 base URL。
+- 网络请求：`src/services/http.ts` 基于 axios 提供共享的 `http` 实例和 `apiRequest`，支持 base URL、路径参数、查询参数、请求头、JSON body、响应解析和拦截器；项目表单的 API 调用使用这个共享客户端。`VITE_API_BASE_URL` 可配置默认 base URL。
 - 路由：React 使用 `react-router-dom`，Vue 使用 `vue-router`；包含每个表单的路由、空状态页和 404 页面。
 - WebSocket：`src/services/websocket.ts` 提供 `WebSocketClient`，支持重连、心跳、消息解析和状态回调；React 提供 `src/hooks/useWebSocket.ts`，Vue 提供 `src/composables/useWebSocket.ts`。
 
@@ -127,6 +159,8 @@ const { status, lastMessage, send } = useWebSocket({ url: 'ws://localhost:8080/w
 ```
 
 状态 Store 可通过 `useAppStore` 访问：`formValues[formId]`、`formSubmitting[formId]`、`lastSubmission[formId]` 和 `activeFormId`。React 使用 `src/store/app.ts`，Vue 使用 `src/stores/app.ts`。
+
+独立导出的 `formily/<id>.tsx` / `<id>.vue` 如果包含 API 调用会直接导入 axios；请确保使用这些独立文件的项目安装了 `axios`。通过 `formily_project` 生成的前端项目已经包含 axios。
 - 动作：
   - `create {directory?, name?, includeForms?, framework?}`：创建项目，默认目录 `formily-project`，`framework` 可选 `react`（默认）或 `vue`，默认把当前工作区表单集成进去。
   - `sync {directory?}`：重新生成所有工作区表单组件和注册表。

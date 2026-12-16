@@ -1,3 +1,7 @@
 - insert:
     - id: formily-studio
       name: '@local/formily-studio'
+      # Optional configuration:
+      # config:
+      #   directory: formily
+      #   baseUrl: http://localhost:3000
