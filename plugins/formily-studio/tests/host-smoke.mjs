@@ -180,10 +180,11 @@ async function callSave(body) {
 
 try {
   apply(ctx, {})
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['formily_api', 'formily_edit', 'formily_inspect'])
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['formily_api', 'formily_edit', 'formily_inspect', 'formily_project'])
   const edit = tools.find(tool => tool.name === 'formily_edit')
   const inspect = tools.find(tool => tool.name === 'formily_inspect')
   const apiTool = tools.find(tool => tool.name === 'formily_api')
+  const projectTool = tools.find(tool => tool.name === 'formily_project')
   assert.equal(edit.guidance.section, 'formily-forms')
   assert.equal(edit.guidance.order, 'TOOLS_SDK')
 
@@ -233,6 +234,7 @@ try {
   assert.ok(created.files.json.endsWith('user-registration.json'))
   assert.ok(created.files.schema.endsWith('user-registration.schema.json'))
   assert.ok(created.files.code.endsWith('user-registration.tsx'))
+  assert.ok(created.files.vue.endsWith('user-registration.vue'))
 
   const model = JSON.parse(await readFile(created.files.json, 'utf8'))
   assert.equal(model.schema.properties.email.format, 'email')
@@ -254,6 +256,7 @@ try {
   assert.ok(model.effects.includes('onFieldValueChange'))
 
   const code = await readFile(created.files.code, 'utf8')
+  const vueCode = await readFile(created.files.vue, 'utf8')
   assert.ok(code.includes("import { createForm } from '@formily/core'"))
   assert.ok(code.includes("from '@formily/antd'"))
   assert.ok(code.includes('export default function UserRegistrationForm()'))
@@ -270,6 +273,10 @@ try {
   assert.ok(code.includes('effects(form) {'))
   assert.ok(code.includes('FormilyCore'))
   assert.ok(code.includes('onFieldValueChange("name"'))
+  assert.ok(vueCode.includes('<template>'))
+  assert.ok(vueCode.includes("from '@formily/element-plus'"))
+  assert.ok(vueCode.includes('createSchemaField'))
+  assert.ok(vueCode.includes('const schema ='))
 
   const apiResult = await apiTool.execute({ form: 'user-registration', url: `${apiBase}/docs` }, exec)
   assert.ok(apiResult.text.includes('GET /roles'))
@@ -319,8 +326,97 @@ try {
   assert.ok(boundCode.includes('const apiRequest'))
   assert.ok(boundCode.includes('scope={{ $api: apiRequest }}'))
   assert.ok(boundCode.includes('path: "/users"'))
+  assert.ok(boundCode.includes('onAutoSubmit={(values) =>'))
   assert.ok(boundCode.includes('"x-reactions"'))
   await transform(boundCode, { loader: 'tsx', jsx: 'transform' })
+
+  const project = await projectTool.execute({ action: 'create', directory: 'web-app', name: 'demo-web' }, exec)
+  assert.ok(project.text.includes('Created Formily react frontend project'))
+  assert.ok(project.text.includes('user-registration'))
+  const projectDir = path.join(dir, 'web-app')
+  const packageJson = JSON.parse(await readFile(path.join(projectDir, 'package.json'), 'utf8'))
+  assert.equal(packageJson.name, 'demo-web')
+  assert.equal(packageJson.dependencies['@formily/antd'], '2.3.7')
+  assert.equal(packageJson.dependencies.antd, '4.22.8')
+  assert.equal(packageJson.dependencies.react, '18.3.1')
+  const viteConfig = await readFile(path.join(projectDir, 'vite.config.ts'), 'utf8')
+  assert.ok(viteConfig.includes('formilyAntdLess'))
+  assert.ok(viteConfig.includes('javascriptEnabled: true'))
+  assert.ok((await readFile(path.join(projectDir, 'src', 'App.tsx'), 'utf8')).includes('Formily Studio'))
+  const projectForm = await readFile(path.join(projectDir, 'src', 'forms', 'user-registration.tsx'), 'utf8')
+  assert.ok(projectForm.includes('const apiRequest'))
+  assert.ok(projectForm.includes('scope={{ $api: apiRequest }}'))
+  assert.ok(projectForm.includes("import { customComponents } from '../components'"))
+  assert.ok(projectForm.includes('...customComponents'))
+  const registry = await readFile(path.join(projectDir, 'src', 'forms', 'registry.ts'), 'utf8')
+  assert.ok(registry.includes('./user-registration'))
+  assert.ok(registry.includes('User registration'))
+
+  const projectStatus = await projectTool.execute({ action: 'status', directory: 'web-app' }, exec)
+  assert.ok(projectStatus.text.includes('Integrated forms (1): user-registration'))
+  assert.ok(projectStatus.text.includes('Dependencies installed: no'))
+  const synced = await projectTool.execute({ action: 'sync', directory: 'web-app' }, exec)
+  assert.ok(synced.text.includes('Regenerated 1 workspace form(s)'))
+  const removed = await projectTool.execute({ action: 'remove-form', directory: 'web-app', form: 'user-registration' }, exec)
+  assert.ok(removed.text.includes('registry contains 0 form(s)'))
+  assert.ok((await readFile(path.join(projectDir, 'src', 'forms', 'registry.ts'), 'utf8')).includes('forms: FormEntry[] = []'))
+  const added = await projectTool.execute({ action: 'add-form', directory: 'web-app', form: 'user-registration' }, exec)
+  assert.ok(added.text.includes('registry contains 1 form(s)'))
+  const registeredComponent = await projectTool.execute({
+    action: 'register-component',
+    directory: 'web-app',
+    name: 'ThirdPartyButton',
+    module: 'my-ui',
+    exportName: 'Button',
+  }, exec)
+  assert.ok(registeredComponent.text.includes('Registered component ThirdPartyButton'))
+  assert.ok(registeredComponent.text.includes('custom component map contains 1 component(s)'))
+  const customIndex = await readFile(path.join(projectDir, 'src', 'components', 'index.ts'), 'utf8')
+  assert.ok(customIndex.includes('import { Button as CustomComponent0 } from "my-ui"'))
+  assert.ok(customIndex.includes('"ThirdPartyButton": CustomComponent0'))
+  const statusWithCustom = await projectTool.execute({ action: 'status', directory: 'web-app' }, exec)
+  assert.ok(statusWithCustom.text.includes('Custom components: ThirdPartyButton'))
+  const removedComponent = await projectTool.execute({ action: 'remove-component', directory: 'web-app', name: 'ThirdPartyButton' }, exec)
+  assert.ok(removedComponent.text.includes('custom component map contains 0 component(s)'))
+
+  const vueProject = await projectTool.execute({ action: 'create', directory: 'vue-app', name: 'demo-vue', framework: 'vue' }, exec)
+  assert.ok(vueProject.text.includes('Created Formily vue frontend project'))
+  const vueDir = path.join(dir, 'vue-app')
+  const vuePackage = JSON.parse(await readFile(path.join(vueDir, 'package.json'), 'utf8'))
+  assert.equal(vuePackage.dependencies.vue, '3.5.47')
+  assert.equal(vuePackage.dependencies['@formily/vue'], '2.3.7')
+  assert.equal(vuePackage.dependencies['@formily/element-plus'], '1.1.0')
+  assert.equal(vuePackage.dependencies['element-plus'], '2.14.9')
+  const vueForm = await readFile(path.join(vueDir, 'src', 'forms', 'user-registration.vue'), 'utf8')
+  assert.ok(vueForm.includes('<template>'))
+  assert.ok(vueForm.includes("from '@formily/vue'"))
+  assert.ok(vueForm.includes("from '@formily/element-plus'"))
+  assert.ok(vueForm.includes("import { customComponents } from '../components'"))
+  assert.ok(vueForm.includes('...customComponents'))
+  assert.ok(vueForm.includes('createSchemaField'))
+  const vueRegistry = await readFile(path.join(vueDir, 'src', 'forms', 'registry.ts'), 'utf8')
+  assert.ok(vueRegistry.includes('./user-registration.vue'))
+  assert.ok(vueRegistry.includes('Component'))
+  const vueStatus = await projectTool.execute({ action: 'status', directory: 'vue-app' }, exec)
+  assert.ok(vueStatus.text.includes('Framework: vue'))
+  assert.ok(vueStatus.text.includes('Integrated forms (1): user-registration'))
+  const vueRegistered = await projectTool.execute({
+    action: 'register-component',
+    directory: 'vue-app',
+    name: 'ThirdPartyButton',
+    module: 'my-ui',
+    exportName: 'Button',
+  }, exec)
+  assert.ok(vueRegistered.text.includes('Registered component ThirdPartyButton'))
+  const vueComponents = await readFile(path.join(vueDir, 'src', 'components', 'index.ts'), 'utf8')
+  assert.ok(vueComponents.includes("import type { Component } from 'vue'"))
+  assert.ok(vueComponents.includes('Record<string, Component>'))
+  assert.ok(vueComponents.includes('"ThirdPartyButton": CustomComponent0'))
+
+  await assert.rejects(
+    () => projectTool.execute({ action: 'create', directory: 'web-app' }, exec),
+    /already exists and is not empty/,
+  )
 
   const list = await inspect.execute({}, exec)
   assert.ok(list.text.includes('user-registration'))
@@ -330,6 +426,8 @@ try {
   assert.ok(summary.text.includes('submit POST /users'))
   const schema = await inspect.execute({ form: 'user-registration', detail: 'schema' }, exec)
   assert.equal(JSON.parse(schema.text).properties.name.required, true)
+  const vueDetail = await inspect.execute({ form: 'user-registration', detail: 'vue' }, exec)
+  assert.ok(vueDetail.text.includes('<template>'))
   const raw = await inspect.execute({ form: 'user-registration', detail: 'model' }, exec)
   assert.equal(JSON.parse(raw.text).id, 'user-registration')
   const apiDetail = await inspect.execute({ form: 'user-registration', detail: 'api' }, exec)
@@ -348,6 +446,9 @@ try {
   const codeDownload = await callRoute('/formily-studio/file', `/formily-studio/file?id=user-registration&format=tsx&cwd=${encodeURIComponent(dir)}`)
   assert.equal(codeDownload.status, 200)
   assert.ok(codeDownload.body.includes('Formily studio'))
+  const vueDownload = await callRoute('/formily-studio/file', `/formily-studio/file?id=user-registration&format=vue&cwd=${encodeURIComponent(dir)}`)
+  assert.equal(vueDownload.status, 200)
+  assert.ok(vueDownload.body.includes('<template>'))
 
   const saved = await callSave({
     id: 'user-registration',
@@ -397,7 +498,12 @@ try {
   const broken = await inspect.execute({ form: 'user-registration' }, exec)
   assert.ok(broken.text.includes('warning'))
   await assert.rejects(() => edit.execute({ form: 'bad id', ops: [{ op: 'set-form', name: 'x' }] }, exec), /ASCII slug/)
-  await assert.rejects(() => edit.execute({ form: 'user-registration', ops: [{ op: 'upsert-field', name: 'x', component: 'Nope' }] }, exec), /component must be one of/)
+  const customComponent = await edit.execute({
+    form: 'user-registration',
+    ops: [{ op: 'upsert-field', name: 'custom', component: 'ThirdPartyButton' }],
+  }, exec)
+  assert.equal(customComponent.valid, true)
+  assert.ok(customComponent.issues.some(issue => issue.code === 'COMPONENT_PREVIEW'))
 
   console.log('host smoke ok: tools, artifacts, routes, and validation')
 } finally {

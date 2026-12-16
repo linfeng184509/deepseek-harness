@@ -7,6 +7,7 @@ import { promises as fsp } from 'node:fs'
 import path from 'node:path'
 import { emptyModel, isFormId, normalizeModel } from './model.js'
 import { toReactCode } from './codegen.js'
+import { toVueCode } from './vue-codegen.js'
 
 /** Resolve the configured artifact directory inside the workspace. */
 export function formDirectory(cwd, directory) {
@@ -23,6 +24,7 @@ export function formFiles(dir, id) {
     json: path.join(dir, `${id}.json`),
     schema: path.join(dir, `${id}.schema.json`),
     code: path.join(dir, `${id}.tsx`),
+    vue: path.join(dir, `${id}.vue`),
   }
 }
 
@@ -46,6 +48,7 @@ export async function writeForm(dir, model) {
   await fsp.writeFile(files.json, `${JSON.stringify(model, null, 2)}\n`, 'utf8')
   await fsp.writeFile(files.schema, `${JSON.stringify(model.schema, null, 2)}\n`, 'utf8')
   await fsp.writeFile(files.code, toReactCode(model), 'utf8')
+  await fsp.writeFile(files.vue, toVueCode(model), 'utf8')
   return files
 }
 

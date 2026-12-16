@@ -251,8 +251,8 @@ function upsertField(model, op) {
     else next.description = op.description
   }
   if (op.component !== undefined) {
-    if (typeof op.component !== 'string' || !COMPONENTS.includes(op.component)) {
-      throw new Error(`component must be one of: ${COMPONENTS.join(', ')}`)
+    if (typeof op.component !== 'string' || op.component.trim() === '') {
+      throw new Error('component must be a non-empty string')
     }
     next['x-component'] = op.component
   } else if (existing === undefined) {
@@ -492,7 +492,7 @@ function checkComponent(issues, field, path, components) {
   }
   components.add(component)
   if (!COMPONENTS.includes(component)) {
-    pushIssue(issues, 'warning', 'COMPONENT_PREVIEW', `Component ${component} is not available in the DSH preview; register it in your app.`, path)
+    pushIssue(issues, 'warning', 'COMPONENT_PREVIEW', `Component ${component} is not available in the DSH preview; register it in the frontend project with formily_project register-component.`, path)
   }
   const type = field.type
   if (STRING_COMPONENTS.has(component) && type !== undefined && type !== 'string') {

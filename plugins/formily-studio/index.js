@@ -10,7 +10,9 @@ import { promises as fsp } from 'node:fs'
 import { applyOps, isFormId, isPlainObject, validateModel } from './src/model.js'
 import { formDirectory, formFiles, listForms, newForm, readArtifact, readForm, writeForm } from './src/files.js'
 import { toReactCode } from './src/codegen.js'
+import { toVueCode } from './src/vue-codegen.js'
 import { fetchApiSummary } from './src/api.js'
+import { addProjectForm, createProject, projectDirectory, projectStatus, registerProjectComponent, removeProjectComponent, removeProjectForm, runProjectCommand, syncProject } from './src/project.js'
 
 export const name = 'formily-studio'
 
@@ -22,7 +24,7 @@ const DESIGNER_ROOT = path.resolve(import.meta.dirname, 'designer')
 
 const GUIDANCE = `## Formily forms
 
-Use \`formily_edit\` to create or update one Formily JSON Schema form and \`formily_inspect\` to read it back. Each form is exported to the workspace as \`formily/<id>.json\`, \`formily/<id>.schema.json\`, and \`formily/<id>.tsx\`; the user designs, previews, edits the schema, and saves changes in the **Formily forms** tab of the right sidebar.
+Use \`formily_edit\` to create or update one Formily JSON Schema form and \`formily_inspect\` to read it back. Each form is exported to the workspace as \`formily/<id>.json\`, \`formily/<id>.schema.json\`, \`formily/<id>.tsx\`, and \`formily/<id>.vue\`; the user designs, previews, edits the schema, and saves changes in the **Formily forms** tab of the right sidebar.
 
 ### Model
 
@@ -30,21 +32,21 @@ Use \`formily_edit\` to create or update one Formily JSON Schema form and \`form
 - The schema is a Formily JSON Schema object. The root must have \`type: "object"\` and \`properties\`. Each field records \`type\`, \`title\`, \`x-component\`, \`x-decorator\`, optional \`required\`, \`description\`, \`enum\`, \`format\`, \`x-component-props\`, \`x-validator\`, and \`default\`.
 - Supported field types: string, number, boolean, array, object, void. Use void for layout containers such as Card, Space, FormGrid, FormLayout, FormTab, and FormCollapse.
 - The **Formily forms** tab contains only the embedded element-formily-designer: drag-and-drop palette, canvas, outline tree, history, property settings, its own JSON Schema editor and preview view tools, and Element Plus components. The panel has no separate preview, Schema, React, or findings tabs. Its Save and Publish buttons write the edited schema and form props back to the workspace.
-- The generated React file maps the supported fields to \`@formily/antd\` components (InputNumber becomes NumberPicker); advanced designer components are preserved in the schema but need the Element Plus/Vue runtime.
-- Use Formily component names. The designer palette includes Input, Input.TextArea, Password, InputNumber, Rate, Slider, Select, TreeSelect, Cascader, Transfer, Radio, Radio.Group, Checkbox, Checkbox.Group, Switch, DatePicker, TimePicker, Upload, Text, Card, Space, FormGrid, FormLayout, FormTab, FormCollapse, ArrayCards, ArrayTable, and Form; \`upsert-field\` also accepts ArrayItems for the generated React code. Layout components use type void and nested fields use dotted names. Use \`set-schema\` when a form needs subcomponents such as FormGrid.GridColumn, FormTab.TabPane, FormCollapse.Item, ArrayTable.Column, ArrayCards.Index/Addition/Remove, or ArrayItems.Item/Addition/Remove.
+- The generated React file maps supported fields to \`@formily/antd\` components (InputNumber becomes NumberPicker); the generated Vue file maps them to \`@formily/element-plus\`/Element Plus. Advanced designer components are preserved in the schema and mapped to the available runtime components.
+- Use Formily component names. The designer palette includes Input, Input.TextArea, Password, InputNumber, Rate, Slider, Select, TreeSelect, Cascader, Transfer, Radio, Radio.Group, Checkbox, Checkbox.Group, Switch, DatePicker, TimePicker, Upload, Text, Card, Space, FormGrid, FormLayout, FormTab, FormCollapse, ArrayCards, ArrayTable, and Form; \`upsert-field\` also accepts ArrayItems for the generated React code and custom component names registered in the frontend project. Unknown component names produce a preview warning. Layout components use type void and nested fields use dotted names. Use \`set-schema\` when a form needs subcomponents such as FormGrid.GridColumn, FormTab.TabPane, FormCollapse.Item, ArrayTable.Column, ArrayCards.Index/Addition/Remove, or ArrayItems.Item/Addition/Remove.
 - Select, Radio.Group, and Checkbox.Group need \`enum\` options. Array fields rendered with Select use \`x-component-props.multiple\`. DatePicker and TimePicker render string fields.
 - Use \`upsert-field\` with a dotted name such as \`user.name\` for nested objects. Use \`set-schema\` only for advanced Formily features the field operations do not cover.
-- Formily schema features are preserved end to end. \`upsert-field\` accepts \`reactions\` (x-reactions: expression string, object, or array), \`items\` (array item schema), and \`extra\` (any Formily field schema keys, including x-visible, x-disabled, x-read-pretty, x-editable, x-content, x-display, x-pattern, x-decorator-props, x-index, x-effect). \`rules\` sets x-validator. The designer's property setters, ReactionsSetter, and JSON Schema editor support these fields, and the preview and generated React code keep them.
-- Form initial values are stored separately from the schema, used by the designer preview and generated React code, and maintained with \`set-initial-values\`.
-- Formily JS functions such as createEffect callbacks or custom validator/reaction functions are not JSON. Use expression strings in x-reactions/x-validator or add the functions in the generated React code.
-- Use \`set-form-effects {code}\` to store JavaScript effects code for the generated React component. The code is inserted inside \`createForm({ effects(form) { ... } })\` with the Formily effect hooks available; the designer preview executes x-reactions expressions, while arbitrary JS effects run in the generated app.
-- When the user provides a REST API website address, call \`formily_api {form, url}\` to fetch its OpenAPI/Swagger document. The tool stores the base URL and endpoint summary in the form and returns the endpoints; use \`search\` to narrow the list. Bind the correct endpoint to the interaction with \`upsert-field apiOptions\` for option loading or \`set-api-submit\` for form submission. Custom interactions can use \`extra\`/\`reactions\` expressions that call \`$api({...})\`; \`$api\` and \`$self\` are available in x-reactions expressions. The designer preview and generated React code provide \`$api\` with the stored base URL and headers.
+- Formily schema features are preserved end to end. \`upsert-field\` accepts \`reactions\` (x-reactions: expression string, object, or array), \`items\` (array item schema), and \`extra\` (any Formily field schema keys, including x-visible, x-disabled, x-read-pretty, x-editable, x-content, x-display, x-pattern, x-decorator-props, x-index, x-effect). \`rules\` sets x-validator. The designer's property setters, ReactionsSetter, and JSON Schema editor support these fields, and the preview and generated React/Vue code keep them.
+- Form initial values are stored separately from the schema, used by the designer preview and generated React/Vue code, and maintained with \`set-initial-values\`.
+- Formily JS functions such as createEffect callbacks or custom validator/reaction functions are not JSON. Use expression strings in x-reactions/x-validator or add the functions in the generated React/Vue code.
+- Use \`set-form-effects {code}\` to store JavaScript effects code for the generated React/Vue component. The code is inserted inside \`createForm({ effects(form) { ... } })\` with the Formily effect hooks available; the designer preview executes x-reactions expressions, while arbitrary JS effects run in the generated app.
+- When the user provides a REST API website address, call \`formily_api {form, url}\` to fetch its OpenAPI/Swagger document. The tool stores the base URL and endpoint summary in the form and returns the endpoints; use \`search\` to narrow the list. Bind the correct endpoint to the interaction with \`upsert-field apiOptions\` for option loading or \`set-api-submit\` for form submission. Custom interactions can use \`extra\`/\`reactions\` expressions that call \`$api({...})\`; \`$api\` and \`$self\` are available in x-reactions expressions. The designer preview and generated React/Vue code provide \`$api\` with the stored base URL and headers.
 
 ### REST API integration
 
 - Call \`formily_api {form, url}\` with the provided REST API website address. It accepts an OpenAPI/Swagger JSON or YAML document URL and Swagger UI HTML pages that expose a spec URL. It stores \`documentUrl\`, \`baseUrl\`, \`headers\`, and an endpoint summary; the returned list includes method, path, summary, parameters, request fields, and response fields.
 - Choose an endpoint whose parameters and response fields match the interaction. For a Select/Radio/Checkbox/Cascader/TreeSelect, use \`upsert-field\` with \`apiOptions: {method?, path, params?, pathParams?, query?, queryFields?, headers?, body?, dataPath?, valueField?, labelField?}\`. \`params\` sets static path parameters; \`pathParams\` maps path parameter names to form field paths; \`queryFields\` maps query parameter names to form field paths and both dynamic maps re-run the request when those fields change. \`dataPath\` selects the response array; \`valueField\`/\`labelField\` map response items to options.
-- For form submission, use \`set-api-submit {method?, path, headers?}\`. The generated React component submits form values to that endpoint.
+- For form submission, use \`set-api-submit {method?, path, headers?}\`. The generated React/Vue component submits form values to that endpoint.
 - For custom API calls, write x-reactions expressions using \`$api({ method, path, query, params, headers, body })\` and \`$self.setDataSource(...)\`. The preview and generated code resolve relative paths against the stored base URL.
 - Do not invent endpoints, parameters, or field names. Use the endpoint summary returned by \`formily_api\`; if the document is unavailable, ask the user for the OpenAPI/Swagger JSON or YAML URL.
 
@@ -56,7 +58,7 @@ Use \`formily_edit\` to create or update one Formily JSON Schema form and \`form
 - \`set-schema {schema}\` (replaces the whole schema)
 - \`set-initial-values {values}\`
 - \`set-form-props {props}\` (form-level layout props such as labelCol, wrapperCol, layout)
-- \`set-form-effects {code}\` (JavaScript effects code for the generated React component)
+- \`set-form-effects {code}\` (JavaScript effects code for the generated React/Vue component)
 - \`set-api-submit {method?, path, headers?}\` (form submission endpoint)
 
 ### Workflow
@@ -64,8 +66,34 @@ Use \`formily_edit\` to create or update one Formily JSON Schema form and \`form
 1. Before creating a form, call \`formily_inspect\` without a form id to see existing forms. Update the matching one instead of duplicating it.
 2. Ask for the form's purpose, fields, labels, required fields, option lists, and validation rules. Do not invent business rules or options.
 3. Create the form with \`set-form\`, add fields with \`upsert-field\`, then call \`formily_inspect\` and fix \`error\` findings first.
-4. Use the right-side Formily forms tab to drag components and edit properties; use the designer's own view tools for preview and JSON Schema. The generated file is for a React handoff with \`@formily/antd\`; the designer uses Element Plus components.
+4. Use the right-side Formily forms tab to drag components and edit properties; use the designer's own view tools for preview and JSON Schema. The generated files are React (\`@formily/antd\`) and Vue (\`@formily/element-plus\`) handoffs; the designer uses Element Plus components.
 5. When the user changes a field, update the model immediately; do not keep a second description in chat.`
+
+const PROJECT_GUIDANCE = `## Formily frontend projects
+
+Use \`formily_project\` to create and manage a standalone Vite + TypeScript frontend project for the workspace forms. Choose \`framework: "react"\` (React 18 + antd 4 + @formily/antd) or \`framework: "vue"\` (Vue 3 + Element Plus + @formily/vue + @formily/element-plus). The generated project includes a layout, a sidebar menu, a route per form, and a registry in \`src/forms/registry.ts\`.
+
+### Actions
+
+- \`create {directory?, name?, includeForms?, framework?}\`: scaffold a Vite project (default directory \`formily-project\`, framework \`react\`) and integrate existing workspace forms unless \`includeForms\` is false.
+- \`sync {directory?}\`: regenerate every workspace form in the project and rebuild the form registry. Use this after the model or the user edits a form.
+- \`add-form {form, directory?}\`: integrate one form by id.
+- \`remove-form {form, directory?}\`: remove one integrated form.
+- \`install {directory?, packageManager?}\`: install dependencies with npm (default), pnpm, or yarn.
+- \`build {directory?, packageManager?}\`: run the production build and report failures.
+- \`status {directory?}\`: report integrated forms, workspace forms not yet integrated, custom components, dependency installation, build output, and scripts.
+- \`register-component {name, module, exportName?}\`: add a third-party component to the project's \`src/components/index.ts\`. The generated forms spread this map into \`createSchemaField\`; use the registered name as \`x-component\` in a form schema. Set \`exportName: "default"\` for a default export. Register the root component name and use \`Root.Sub\` for subcomponents.
+- \`remove-component {name}\`: remove a registered third-party component.
+
+### Workflow
+
+1. Create the project with \`formily_project {action: "create", framework: "react" | "vue"}\`; existing forms are integrated by default.
+2. Call \`install\` to install dependencies.
+3. Call \`build\` to verify the generated frontend; fix any TypeScript or build errors before reporting success.
+4. After editing a form, call \`sync\` to update \`src/forms/<id>.tsx\` (React) or \`src/forms/<id>.vue\` (Vue) and the registry. Forms are regenerated from the current workspace model, so do not hand-edit the generated component unless the user asks for custom code.
+5. The React project uses React 18, antd 4, @formily/antd 2.3.7, @formily/core 2.3.7, @formily/react 2.3.7, Vite, and TypeScript. The Vue project uses Vue 3, Element Plus, @formily/vue 2.3.7, @formily/element-plus 1.1.0, Vite, and TypeScript. Run the dev server with the project's \`npm run dev\` command.
+6. For a third-party component library, call \`register-component\` with the component name, module specifier, and export name, then use that component name in the form schema (via \`upsert-field\` or \`set-schema\`). The designer preview warns for components it cannot render, but the generated React/Vue project renders them through the custom component map.
+7. The form panel remains the visual designer; use \`formily_project\` to manage the frontend application that hosts the forms.`
 
 function sessionCwd(ctx, exec) {
   const workingDirectory = ctx.get('workingDirectory')
@@ -151,6 +179,11 @@ function apiSummaryText(formId, api, search = '') {
   if (filtered.length > 60) lines.push(`- ... ${filtered.length - 60} more endpoints; call formily_api with search to narrow them`)
   if (api.truncated) lines.push('The stored endpoint list was truncated at 200 endpoints.')
   return lines.join('\n')
+}
+
+function truncateText(value, limit) {
+  const text = String(value ?? '')
+  return text.length > limit ? `${text.slice(0, limit)}\n... ${text.length - limit} more characters` : text
 }
 
 function jsonResponse(res, value, status = 200) {
@@ -329,6 +362,7 @@ function registerFileRoute(webCtx, store, resolveDir) {
         json: ['application/json; charset=utf-8', `${id}.json`],
         schema: ['application/json; charset=utf-8', `${id}.schema.json`],
         tsx: ['text/plain; charset=utf-8', `${id}.tsx`],
+        vue: ['text/plain; charset=utf-8', `${id}.vue`],
       }
       const entry = types[format]
       if (entry === undefined) {
@@ -532,7 +566,7 @@ export function apply(ctx, config) {
   const editTool = {
     name: 'formily_edit',
     description: [
-      'Create or update one Formily JSON Schema form that is exported as a schema and React component.',
+      'Create or update one Formily JSON Schema form that is exported as a schema, React component, and Vue component.',
       'Pass `form` (ASCII slug) plus `ops`. Supported ops:',
       'set-form {name, description?};',
       'upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?, reactions?, items?, extra?, apiOptions?}; component names match the designer palette; layout containers use type void and nested fields use dotted names; reactions sets x-reactions, items sets the array item schema, extra merges any Formily field schema keys, and apiOptions loads field options from a REST endpoint;',
@@ -599,7 +633,7 @@ export function apply(ctx, config) {
   const inspectTool = {
     name: 'formily_inspect',
     description: [
-      'Read one Formily form: a summary with fields and findings, the schema, the generated React code, the raw model, or the stored API configuration.',
+      'Read one Formily form: a summary with fields and findings, the schema, the generated React or Vue code, the raw model, or the stored API configuration.',
       'Without `form`, lists the forms in the workspace `formily/` directory.',
     ].join(' '),
     parameters: {
@@ -607,7 +641,7 @@ export function apply(ctx, config) {
       additionalProperties: false,
       properties: {
         form: { type: 'string', description: 'Form id; omit to list forms.' },
-        detail: { type: 'string', enum: ['summary', 'schema', 'code', 'model', 'api'], description: 'summary (default), schema, code, model, or api.' },
+        detail: { type: 'string', enum: ['summary', 'schema', 'code', 'vue', 'model', 'api'], description: 'summary (default), schema, React code, Vue code, model, or api.' },
       },
     },
     output: {
@@ -635,6 +669,7 @@ export function apply(ctx, config) {
       if (args?.detail === 'model') return { text: JSON.stringify(model, null, 2) }
       if (args?.detail === 'schema') return { text: JSON.stringify(model.schema, null, 2) }
       if (args?.detail === 'code') return { text: toReactCode(model) }
+      if (args?.detail === 'vue') return { text: toVueCode(model) }
       if (args?.detail === 'api') return { text: JSON.stringify(isPlainObject(model.api) ? model.api : {}, null, 2) }
       const report = validateModel(model)
       const lines = [summaryText(model, report), `Files: ${Object.values(formFiles(dir, formId)).join(' | ')}`]
@@ -715,13 +750,111 @@ export function apply(ctx, config) {
     },
   }
 
+  const projectTool = {
+    name: 'formily_project',
+    description: [
+      'Create and manage a standalone Vite + TypeScript Formily frontend project for the workspace forms, using React or Vue.',
+      'Actions: create, sync, add-form, remove-form, register-component, remove-component, install, build, status.',
+      'create scaffolds the project (framework react or vue) and integrates existing forms; sync regenerates every workspace form and the registry; register-component adds a third-party component to the generated custom component map; install/build run npm, pnpm, or yarn; status reports integrated forms, dependencies, custom components, and build output.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['create', 'sync', 'add-form', 'remove-form', 'register-component', 'remove-component', 'install', 'build', 'status'] },
+        directory: { type: 'string', description: 'Project directory relative to the workspace; default formily-project.' },
+        name: { type: 'string', description: 'For create: package name; for register-component/remove-component: component name.' },
+        form: { type: 'string', description: 'Form id for add-form or remove-form.' },
+        includeForms: { type: 'boolean', description: 'For create: integrate existing workspace forms (default true).' },
+        framework: { type: 'string', enum: ['react', 'vue'], description: 'For create: frontend framework; default react.' },
+        module: { type: 'string', description: 'For register-component: package or module specifier, e.g. my-ui or @scope/ui.' },
+        exportName: { type: 'string', description: 'For register-component: named export; default the component name. Use "default" for a default export.' },
+        packageManager: { type: 'string', enum: ['npm', 'pnpm', 'yarn'], description: 'For install or build; default npm.' },
+      },
+    },
+    output: {
+      schema: { type: 'object', properties: { text: { type: 'string' } } },
+      render: (args, value) => [{ type: 'text', text: value.text ?? '' }],
+    },
+    presentCall: args => ({ card: 'generic', title: `Formily project | ${String(args?.action ?? 'status')}`, kind: args?.action === 'status' ? 'read' : 'edit' }),
+    guidance: { section: 'formily-projects', order: 'TOOLS_SDK', text: PROJECT_GUIDANCE },
+    async execute(args, exec) {
+      const action = String(args?.action ?? '').trim()
+      if (!['create', 'sync', 'add-form', 'remove-form', 'register-component', 'remove-component', 'install', 'build', 'status'].includes(action)) {
+        throw new Error('action must be create, sync, add-form, remove-form, register-component, remove-component, install, build, or status')
+      }
+      const cwd = sessionCwd(ctx, exec)
+      const projectDir = projectDirectory(cwd, args?.directory)
+      const formDir = formDirectory(cwd, settings.directory)
+      if (action === 'create') {
+        const result = await createProject(cwd, {
+          directory: args?.directory,
+          name: args?.name,
+          includeForms: args?.includeForms,
+          framework: args?.framework,
+          formDir,
+        })
+        return {
+          text: [
+            `Created Formily ${result.framework} frontend project at ${result.directory} (${result.name}).`,
+            `Integrated forms: ${result.integrated.length === 0 ? 'none' : result.integrated.join(', ')}`,
+            'Next: formily_project {action: "install"} then {action: "build"}.',
+          ].join('\n'),
+        }
+      }
+      const status = await projectStatus(projectDir, formDir)
+      if (action === 'status') return { text: status.text }
+      if (!status.exists) throw new Error(status.text)
+      if (action === 'sync') {
+        const result = await syncProject(projectDir, formDir)
+        return {
+          text: [
+            `Regenerated ${result.selected.length} workspace form(s): ${result.selected.length === 0 ? 'none' : result.selected.join(', ')}`,
+            `Registry contains ${result.registered.length} form(s).`,
+          ].join('\n'),
+        }
+      }
+      if (action === 'add-form' || action === 'remove-form') {
+        const formId = String(args?.form ?? '').trim()
+        if (!isFormId(formId)) throw new Error('form must be an ASCII slug matching [A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+        const result = action === 'add-form'
+          ? await addProjectForm(projectDir, formDir, formId)
+          : await removeProjectForm(projectDir, formDir, formId)
+        return {
+          text: `${action === 'add-form' ? 'Integrated' : 'Removed'} ${result.form}; registry contains ${result.registered.length} form(s).`,
+        }
+      }
+      if (action === 'register-component' || action === 'remove-component') {
+        const componentName = String(args?.name ?? '').trim()
+        if (componentName === '') throw new Error('name is required for register-component or remove-component')
+        const result = action === 'register-component'
+          ? await registerProjectComponent(projectDir, { name: componentName, module: args?.module, exportName: args?.exportName })
+          : await removeProjectComponent(projectDir, componentName)
+        return {
+          text: `${action === 'register-component' ? 'Registered' : 'Removed'} component ${result.name}; custom component map contains ${result.count} component(s).`,
+        }
+      }
+      const commandResult = await runProjectCommand(projectDir, args?.packageManager ?? 'npm', action)
+      const output = [
+        `${action === 'install' ? 'Install' : 'Build'} ${commandResult.ok ? 'succeeded' : 'failed'} in ${projectDir}.`,
+        commandResult.message ? truncateText(commandResult.message, 4000) : '',
+        commandResult.stdout ? truncateText(commandResult.stdout, 4000) : '',
+        commandResult.stderr ? truncateText(commandResult.stderr, 4000) : '',
+      ].filter(Boolean).join('\n')
+      return { text: output }
+    },
+  }
+
   const disposeEdit = ctx.tools.register(editTool)
   const disposeInspect = ctx.tools.register(inspectTool)
   const disposeApi = ctx.tools.register(apiTool)
+  const disposeProject = ctx.tools.register(projectTool)
   ctx.effect(() => () => {
     disposeEdit()
     disposeInspect()
     disposeApi()
+    disposeProject()
   }, 'formily-studio: tools')
 
   ctx.inject(['webServer'], webCtx => {

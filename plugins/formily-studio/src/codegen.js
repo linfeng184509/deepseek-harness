@@ -19,6 +19,33 @@ const COMPONENT_BASES = {
   Switch: 'Switch',
   DatePicker: 'DatePicker',
   TimePicker: 'TimePicker',
+  TreeSelect: 'TreeSelect',
+  Cascader: 'Cascader',
+  Transfer: 'Transfer',
+  Upload: 'Upload',
+  Form: 'Form',
+  Space: 'Space',
+  FormGrid: 'FormGrid',
+  'FormGrid.GridColumn': 'FormGrid',
+  FormLayout: 'FormLayout',
+  FormTab: 'FormTab',
+  'FormTab.TabPane': 'FormTab',
+  FormCollapse: 'FormCollapse',
+  'FormCollapse.Item': 'FormCollapse',
+  ArrayCards: 'ArrayCards',
+  'ArrayCards.Index': 'ArrayCards',
+  'ArrayCards.Addition': 'ArrayCards',
+  'ArrayCards.Remove': 'ArrayCards',
+  'ArrayCards.MoveDown': 'ArrayCards',
+  'ArrayCards.MoveUp': 'ArrayCards',
+  ArrayTable: 'ArrayTable',
+  'ArrayTable.Column': 'ArrayTable',
+  'ArrayTable.SortHandle': 'ArrayTable',
+  'ArrayTable.Index': 'ArrayTable',
+  'ArrayTable.Addition': 'ArrayTable',
+  'ArrayTable.Remove': 'ArrayTable',
+  'ArrayTable.MoveDown': 'ArrayTable',
+  'ArrayTable.MoveUp': 'ArrayTable',
   ArrayItems: 'ArrayItems',
   'ArrayItems.Item': 'ArrayItems',
   'ArrayItems.Addition': 'ArrayItems',
@@ -28,6 +55,12 @@ const COMPONENT_BASES = {
   'ArrayItems.SortHandle': 'ArrayItems',
   'ArrayItems.Index': 'ArrayItems',
   'ArrayItems.Copy': 'ArrayItems',
+}
+
+const ANTD_COMPONENT_BASES = {
+  Card: 'Card',
+  Rate: 'Rate',
+  Slider: 'Slider',
 }
 
 function toAntdSchema(value) {
@@ -49,7 +82,7 @@ function functionName(id) {
   return `${/^[0-9]/.test(name) ? 'Form' : ''}${name || 'Formily'}Form`
 }
 
-const EFFECT_HOOK_LINES = [
+export const EFFECT_HOOK_LINES = [
   '    const {',
   '      onFormInit, onFormMount, onFormUnmount, onFormValuesChange, onFormInitialValuesChange,',
   '      onFormInputChange, onFormSubmit, onFormReset, onFormSubmitStart, onFormSubmitEnd,',
@@ -67,7 +100,7 @@ const EFFECT_HOOK_LINES = [
   '    } = FormilyCore',
 ]
 
-function apiHelperLines(api) {
+export function apiHelperLines(api) {
   const baseUrl = typeof api.baseUrl === 'string' ? api.baseUrl : ''
   const headers = isPlainObject(api.headers) ? api.headers : {}
   return [
@@ -111,18 +144,33 @@ function apiHelperLines(api) {
 }
 
 /** Render the model's schema and initial values as a Formily React component. */
-export function toReactCode(model) {
+export function toReactCode(model, options = {}) {
   const schema = isPlainObject(model.schema) ? model.schema : { type: 'object', properties: {} }
   const codeSchema = toAntdSchema(schema)
   const used = usedComponents(schema)
   const imports = new Set(['Form', 'FormItem', 'Submit'])
+  const antdImports = new Set()
+  let hasText = false
   const unsupported = []
   for (const component of used) {
     const base = COMPONENT_BASES[component]
-    if (base === undefined) unsupported.push(component)
-    else imports.add(base)
+    if (base !== undefined) {
+      imports.add(base)
+      continue
+    }
+    const antdBase = ANTD_COMPONENT_BASES[component]
+    if (antdBase !== undefined) {
+      antdImports.add(antdBase)
+      continue
+    }
+    if (component === 'Text') {
+      hasText = true
+      continue
+    }
+    unsupported.push(component)
   }
   const importList = [...imports].sort()
+  const antdImportList = [...antdImports].sort()
   const initialValues = isPlainObject(model.initialValues) ? model.initialValues : {}
   const formProps = {
     labelCol: 6,
@@ -131,6 +179,7 @@ export function toReactCode(model) {
   }
   const hasInitialValues = Object.keys(initialValues).length > 0
   const effects = typeof model.effects === 'string' ? model.effects.trim() : ''
+  const hasCustomComponents = options.customComponents === true
   const api = isPlainObject(model.api) ? model.api : {}
   const submitApi = isPlainObject(api.submit) ? api.submit : null
   const hasApi = (typeof api.baseUrl === 'string' && api.baseUrl.trim() !== '')
@@ -147,9 +196,16 @@ export function toReactCode(model) {
     ...(effects === '' ? [] : ["import * as FormilyCore from '@formily/core'"]),
     "import { createSchemaField } from '@formily/react'",
     `import { ${importList.join(', ')} } from '@formily/antd'`,
+    ...(antdImportList.length === 0
+      ? []
+      : [`import { ${antdImportList.map(name => `${name} as Antd${name}`).join(', ')} } from 'antd'`]),
+    ...(hasCustomComponents ? ["import { customComponents } from '../components'"] : []),
     '',
     `const schema = ${JSON.stringify(codeSchema, null, 2)}`,
     '',
+    ...(hasText
+      ? ['const Text = ({ children, value }: { children?: React.ReactNode; value?: React.ReactNode }) => <span>{children ?? value}</span>', '']
+      : []),
     ...(hasApi ? apiHelperLines(api) : []),
     'const form = createForm({',
     '  validateFirst: true,',
@@ -167,6 +223,9 @@ export function toReactCode(model) {
     'const SchemaField = createSchemaField({',
     '  components: {',
     ...importList.map(name => `    ${name},`),
+    ...antdImportList.map(name => `    ${name}: Antd${name},`),
+    ...(hasText ? ['    Text,'] : []),
+    ...(hasCustomComponents ? ['    ...customComponents,'] : []),
     '  },',
     '})',
     '',
@@ -182,9 +241,9 @@ export function toReactCode(model) {
     '      {...formProps}',
     '      form={form}',
     ...(submitApi === null
-      ? ['      onSubmit={(values) => console.log(values)}']
+      ? ['      onAutoSubmit={(values) => console.log(values)}']
       : [
-          '      onSubmit={(values) =>',
+          '      onAutoSubmit={(values) =>',
           '        apiRequest({',
           `          method: ${JSON.stringify(String(submitApi.method ?? 'POST'))},`,
           `          path: ${JSON.stringify(String(submitApi.path ?? ''))},`,

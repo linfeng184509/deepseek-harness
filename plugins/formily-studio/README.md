@@ -42,14 +42,17 @@
   - `set-form-props {props}`（表单级布局属性，如 labelCol、wrapperCol、layout）
   - `set-form-effects {code}`（写入生成的 React 组件使用的 JavaScript effects 代码）
   - `set-api-submit {method?, path, headers?}`（表单提交接口）
-- `formily_inspect`：列出表单，或读取摘要、字段列表、检查项、Schema、生成代码和原始模型。
+- `formily_inspect`：列出表单，或读取摘要、字段列表、检查项、Schema、React/Vue 生成代码、原始模型和 API 配置。
 - `formily_api`：根据提供的 REST API 网站地址读取 OpenAPI/Swagger 文档（JSON、YAML 或可发现文档地址的 Swagger UI 页面），保存 API base URL 和接口摘要，并返回接口列表。
+- `formily_project`：从零创建和管理 Formily 前端项目（React 或 Vue），并把工作区表单集成到项目中。
 
 嵌套字段用点号路径维护，例如：
 
 ```json
 { "op": "upsert-field", "name": "profile.bio", "title": "Bio", "component": "Input.TextArea" }
 ```
+
+`upsert-field` 的组件名可以是设计器组件、`ArrayItems`，或在前端项目中注册的第三方组件；未知组件会在设计器预览中产生警告，但仍可写入 Schema 并由生成的前端项目渲染。
 
 模型使用工具修改表单后，设计器会自动同步：如果设计器没有未保存修改，会直接加载新 Schema；如果设计器有未保存修改，会提示“工作区已更新”，点击 **从工作区重新加载** 后再应用。工具字段类型和组件名与设计器保持一致；布局容器使用 `type: "void"`，复杂子组件（如 `FormGrid.GridColumn`、`FormTab.TabPane`、`ArrayTable.Column`）通过 `set-schema` 维护。
 
@@ -77,7 +80,7 @@
 - 布局与数组：`type: "void"` 布局容器、`FormGrid`/`FormLayout`/`FormTab`/`FormCollapse`、`items` 数组项 Schema；设计器调色板提供 `ArrayCards`/`ArrayTable`，生成代码和 Schema 还支持 `ArrayItems`。
 - 初始值：`initialValues` 通过 `set-initial-values` 维护，设计器预览和生成的 React 代码都会使用。
 - 表单级属性：`labelCol`、`wrapperCol`、`layout` 等通过 `formProps` 保存；工具用 `set-form-props` 维护。
-- 运行时：设计器使用内嵌的 Formily Vue 运行时；生成的 React 代码使用 `@formily/core`、`@formily/react`、`@formily/antd`，保留 Schema 中的 reactions、validation、布局和数组配置。
+- 运行时：设计器使用内嵌的 Formily Vue 运行时；生成的 React 代码使用 `@formily/core`、`@formily/react`、`@formily/antd`，Vue 代码使用 `@formily/core`、`@formily/vue`、`@formily/element-plus`，两者都保留 Schema 中的 reactions、validation、布局和数组配置。
 - Effects：`set-form-effects` 写入的代码会生成到 React 组件的 `createForm({ effects(form) { ... } })` 中，并提供 Formily 的 `onField*`/`onForm*` 钩子；设计器预览支持 `x-reactions` 表达式，任意 JS effects 在生成的 React 应用中执行。
 
 `upsert-field` 的 `extra` 可以合并任意 Formily 字段 Schema 键，`reactions` 设置 `x-reactions`，`items` 设置数组项 Schema，`rules` 设置 `x-validator`；`set-schema` 可写入完整 Formily Schema。纯 JS 函数（如自定义 validator/reaction 函数）不能存进 JSON，请使用表达式字符串，或在生成的 React 代码中补充函数实现；表单级 effects 使用 `set-form-effects` 写入生成代码。
@@ -90,9 +93,31 @@
    - 选项加载：`upsert-field {..., component: "Select", apiOptions: {method: "GET", path: "/roles", valueField: "id", labelField: "name", dataPath: "data", queryFields: {country: "country"}}}`。`params` 设置静态路径参数；`pathParams` 把路径占位符映射到表单字段；`queryFields` 把查询参数映射到表单字段；动态字段变化时会重新请求。
    - 表单提交：`set-api-submit {method: "POST", path: "/users"}`。
    - 自定义调用：在 `x-reactions` 表达式中使用 `$api({ method, path, query, params, headers, body })`，并用 `$self.setDataSource(...)` 设置字段数据源。
-4. 设计器预览和生成的 React 代码都提供 `$api`，使用保存的 `baseUrl` 和 `headers`；相对路径按 base URL 解析。设计器预览通过 Formily `x-reactions` 执行接口调用，生成的 React 代码还提供表单提交调用。
+4. 设计器预览和生成的前端代码（React/Vue）都提供 `$api`，使用保存的 `baseUrl` 和 `headers`；相对路径按 base URL 解析。设计器预览通过 Formily `x-reactions` 执行接口调用，生成的前端代码还提供表单提交调用。
 
 运行时请求从浏览器发出，目标 REST API 需要允许设计器/前端页面的跨域访问（CORS）。`headers` 会保存在表单模型和生成的 React 代码中，请勿把长期有效的密钥提交到公共仓库。
+
+## Formily 前端项目
+
+设计器负责表单本身；`formily_project` 负责表单所在的前端应用。它会生成一个独立的 Vite + TypeScript + Formily 项目，支持 React 和 Vue：
+
+- React：React 18、antd 4、`@formily/core`、`@formily/react`、`@formily/antd` 2.3.7、`react-router-dom`；表单文件为 `src/forms/<id>.tsx`。
+- Vue：Vue 3、Element Plus、`@formily/core`、`@formily/vue`、`@formily/element-plus` 1.1.0、`vue-router`；表单文件为 `src/forms/<id>.vue`。
+- 两种框架都生成 `src/forms/registry.ts`、侧边菜单、每个表单的路由和布局；工作区同时生成 `<id>.tsx` 和 `<id>.vue` 两种组件代码。
+- 动作：
+  - `create {directory?, name?, includeForms?, framework?}`：创建项目，默认目录 `formily-project`，`framework` 可选 `react`（默认）或 `vue`，默认把当前工作区表单集成进去。
+  - `sync {directory?}`：重新生成所有工作区表单组件和注册表。
+  - `add-form {form}` / `remove-form {form}`：集成或移除单个表单。
+  - `register-component {name, module, exportName?}` / `remove-component {name}`：把第三方组件库的组件注册到 `src/components/index.ts`。生成的表单会展开 `customComponents`，因此 schema 中使用注册名即可渲染第三方组件；`exportName: "default"` 表示默认导出。
+  - `install {packageManager?}`：安装依赖，支持 npm、pnpm、yarn。
+  - `build {packageManager?}`：运行生产构建并返回错误。
+  - `status {directory?}`：查看已集成表单、未集成表单、依赖安装和构建产物状态。
+
+典型流程：`create` → `install` → `build`。设计器或模型修改表单后调用 `sync`，再重新构建。生成的表单组件会使用与设计器一致的 Schema、初始值、API 集成和 Formily 组件映射；React 项目中的 `Card`、`Rate`、`Slider`、`Text` 映射到 antd/本地组件，Vue 项目中映射到 Element Plus/本地包装组件；`ArrayCards`、`ArrayTable`、`FormGrid`、`FormLayout`、`FormTab`、`FormCollapse` 等使用对应的 `@formily/antd` 或 `@formily/element-plus` 组件。
+
+React 项目的 `vite.config.ts` 已处理 `@formily/antd` 样式中的 `~antd` 路径和 Less 内联 JavaScript；Vue 项目依赖 `sass` 处理 `@formily/element-plus` 的 SCSS。两种项目都已验证可以安装依赖并完成生产构建。
+
+第三方组件库：先调用 `register-component {name, module, exportName?}`，再在表单 schema 中用该 `name` 作为 `x-component`。设计器预览只内置 Element Plus 组件，对未知组件会给出警告；生成的 React/Vue 项目会通过 `src/components/index.ts` 渲染它。注册组件名应为简单标识符；子组件用 `Root.Sub` 形式引用已注册的根组件。
 
 ## 使用
 
@@ -100,13 +125,14 @@
 2. 模型调用 `formily_edit` 创建文档和字段，再调用 `formily_inspect` 检查。
 3. 打开右侧栏，在引导页点击 **Formily 表单**，直接在设计器中拖拽组件、调整属性、编辑 Schema 和预览。
 4. 点击面板的 **保存** 或 **发布** 写回工作区；也可以让模型继续用 `formily_edit` 修改。
-5. 把 `<id>.schema.json` 或 `<id>.tsx` 放进前端项目。生成的 React 代码默认使用 `@formily/antd`。
+5. 把 `<id>.schema.json`、`<id>.tsx` 或 `<id>.vue` 放进前端项目。React 代码默认使用 `@formily/antd`，Vue 代码默认使用 `@formily/element-plus`。
+6. 需要从零创建前端应用时，让模型调用 `formily_project`：`create` 创建项目并集成表单，`install` 安装依赖，`build` 验证构建；之后每次修改表单调用 `sync` 更新项目。
 
 提供 REST API 地址时，模型会先调用 `formily_api` 读取接口，再把选项加载、联动查询或表单提交绑定到对应字段/表单操作上。
 
 ## 实现说明
 
-- Host 侧工具与路由在 `index.js`，模型操作在 `src/model.js`，代码生成在 `src/codegen.js`，文件读写在 `src/files.js`。
+- Host 侧工具与路由在 `index.js`，模型操作在 `src/model.js`，React/Vue 代码生成在 `src/codegen.js`/`src/vue-codegen.js`，文件读写在 `src/files.js`，REST API 解析在 `src/api.js`，前端项目脚手架与集成在 `src/project.js`。
 - Client 侧源码在 `src/client.jsx`，用 `scripts/build-client.mjs` 打包为根目录 `client.js`。
 - 右侧入口：优先通过 `dsh-better-sidebar` 的 `ctx.betterSidebar.registerTab` 注册到可见右侧栏；未安装该插件时，回退到 DSH 原生右侧栏标签和引导页。
 - 设计器构建产物在 `designer/`，由 `scripts/prepare-designer-assets.mjs` 从 element-formily-designer 的 `docs/` 构建产物复制并改写挂载点、引擎导出、保存钩子和 Monaco/worker 路径。
