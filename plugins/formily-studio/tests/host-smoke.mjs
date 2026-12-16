@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { transform } from 'esbuild'
 
 import { apply } from '../index.js'
 
@@ -9,6 +11,76 @@ const dir = await mkdtemp(path.join(os.tmpdir(), 'formily-studio-host-'))
 const tools = []
 const cleanups = []
 const routes = []
+const apiServer = http.createServer((req, res) => {
+  if (req.url === '/docs') {
+    res.writeHead(200, { 'Content-Type': 'text/html' })
+    res.end('<!doctype html><script>window.ui = SwaggerUIBundle({ url: "/openapi.json" })</script>')
+    return
+  }
+  if (req.url === '/openapi.json') {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({
+      openapi: '3.0.0',
+      info: { title: 'Mock REST API', version: '1.0.0' },
+      servers: [{ url: '/' }],
+      paths: {
+        '/roles': {
+          get: {
+            operationId: 'listRoles',
+            summary: 'List roles',
+            parameters: [{ name: 'country', in: 'query', required: false, schema: { type: 'string' } }],
+            responses: {
+              '200': {
+                description: 'ok',
+                content: {
+                  'application/json': {
+                    schema: {
+                      type: 'object',
+                      properties: {
+                        data: {
+                          type: 'array',
+                          items: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' } } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        '/users': {
+          post: {
+            operationId: 'createUser',
+            summary: 'Create user',
+            requestBody: {
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: { name: { type: 'string' }, email: { type: 'string' } },
+                    required: ['name'],
+                  },
+                },
+              },
+            },
+            responses: {
+              '201': {
+                description: 'created',
+                content: { 'application/json': { schema: { type: 'object', properties: { id: { type: 'string' } } } } },
+              },
+            },
+          },
+        },
+      },
+    }))
+    return
+  }
+  res.writeHead(404)
+  res.end()
+})
+await new Promise(resolve => apiServer.listen(0, '127.0.0.1', resolve))
+const apiBase = `http://127.0.0.1:${apiServer.address().port}`
 const webCtx = {
   effect(callback) {
     const dispose = callback()
@@ -108,9 +180,10 @@ async function callSave(body) {
 
 try {
   apply(ctx, {})
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['formily_edit', 'formily_inspect'])
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['formily_api', 'formily_edit', 'formily_inspect'])
   const edit = tools.find(tool => tool.name === 'formily_edit')
   const inspect = tools.find(tool => tool.name === 'formily_inspect')
+  const apiTool = tools.find(tool => tool.name === 'formily_api')
   assert.equal(edit.guidance.section, 'formily-forms')
   assert.equal(edit.guidance.order, 'TOOLS_SDK')
 
@@ -198,21 +271,75 @@ try {
   assert.ok(code.includes('FormilyCore'))
   assert.ok(code.includes('onFieldValueChange("name"'))
 
+  const apiResult = await apiTool.execute({ form: 'user-registration', url: `${apiBase}/docs` }, exec)
+  assert.ok(apiResult.text.includes('GET /roles'))
+  assert.ok(apiResult.text.includes('POST /users'))
+  assert.ok(apiResult.text.includes('country(query)'))
+  const apiModel = JSON.parse(await readFile(created.files.json, 'utf8'))
+  assert.equal(apiModel.api.baseUrl, `${apiBase}/`)
+  assert.equal(apiModel.api.documentUrl, `${apiBase}/openapi.json`)
+  assert.equal(apiModel.api.endpoints.length, 2)
+
+  const bound = await edit.execute({
+    form: 'user-registration',
+    ops: [
+      {
+        op: 'upsert-field',
+        name: 'apiRole',
+        title: 'API Role',
+        component: 'Select',
+        apiOptions: {
+          method: 'GET',
+          path: '/roles',
+          valueField: 'id',
+          labelField: 'name',
+          dataPath: 'data',
+          params: { locale: 'zh' },
+          pathParams: { tenant: 'name' },
+          queryFields: { country: 'name' },
+        },
+      },
+      { op: 'set-api-submit', method: 'POST', path: '/users' },
+    ],
+  }, exec)
+  assert.equal(bound.valid, true)
+  assert.equal(bound.stats.fields, 12)
+  const boundModel = JSON.parse(await readFile(bound.files.json, 'utf8'))
+  const reaction = boundModel.schema.properties.apiRole['x-reactions']
+  assert.equal(reaction.dependencies.name, 'name')
+  assert.ok(reaction.fulfill.run.includes('$api'))
+  assert.ok(reaction.fulfill.run.includes('$self.setDataSource'))
+  assert.ok(reaction.fulfill.run.includes('"country": $form.values?.["name"]'))
+  assert.ok(reaction.fulfill.run.includes('"locale": "zh"'))
+  assert.ok(reaction.fulfill.run.includes('"tenant": $form.values?.["name"]'))
+  assert.equal(boundModel.api.submit.method, 'POST')
+  assert.equal(boundModel.api.submit.path, '/users')
+  assert.equal(boundModel.api.endpoints.length, 2)
+  const boundCode = await readFile(bound.files.code, 'utf8')
+  assert.ok(boundCode.includes('const apiRequest'))
+  assert.ok(boundCode.includes('scope={{ $api: apiRequest }}'))
+  assert.ok(boundCode.includes('path: "/users"'))
+  assert.ok(boundCode.includes('"x-reactions"'))
+  await transform(boundCode, { loader: 'tsx', jsx: 'transform' })
+
   const list = await inspect.execute({}, exec)
   assert.ok(list.text.includes('user-registration'))
   const summary = await inspect.execute({ form: 'user-registration' }, exec)
-  assert.ok(summary.text.includes('fields 11'))
+  assert.ok(summary.text.includes('fields 12'))
   assert.ok(summary.text.includes('profile.bio'))
+  assert.ok(summary.text.includes('submit POST /users'))
   const schema = await inspect.execute({ form: 'user-registration', detail: 'schema' }, exec)
   assert.equal(JSON.parse(schema.text).properties.name.required, true)
   const raw = await inspect.execute({ form: 'user-registration', detail: 'model' }, exec)
   assert.equal(JSON.parse(raw.text).id, 'user-registration')
+  const apiDetail = await inspect.execute({ form: 'user-registration', detail: 'api' }, exec)
+  assert.equal(JSON.parse(apiDetail.text).submit.path, '/users')
 
   const state = await callRoute('/formily-studio/state', '/formily-studio/state?cwd=' + encodeURIComponent(dir))
   assert.equal(state.status, 200)
   const panelState = JSON.parse(state.body)
   assert.equal(panelState.active.id, 'user-registration')
-  assert.equal(panelState.active.stats.fields, 11)
+  assert.equal(panelState.active.stats.fields, 12)
   assert.ok(panelState.active.code.includes('SchemaField'))
 
   const schemaDownload = await callRoute('/formily-studio/file', `/formily-studio/file?id=user-registration&format=schema&cwd=${encodeURIComponent(dir)}`)
@@ -240,10 +367,12 @@ try {
   assert.equal(savedModel.formProps.labelCol, 4)
   assert.equal(savedModel.initialValues.name, 'Ada')
   assert.ok(savedModel.effects.includes('onFieldValueChange'))
+  assert.equal(savedModel.api.submit.path, '/users')
   assert.equal(savedModel.schema.properties.name.title, 'Name')
   assert.ok(savedBody.files.code.endsWith('user-registration.tsx'))
   const savedCode = await readFile(savedBody.files.code, 'utf8')
   assert.ok(savedCode.includes('"labelCol": 4'))
+  assert.ok(savedCode.includes('const apiRequest'))
 
   const asset = await callRoute('/formily-studio/designer', '/formily-studio/designer/assets/designer.js')
   assert.equal(asset.status, 200)
@@ -272,5 +401,6 @@ try {
 
   console.log('host smoke ok: tools, artifacts, routes, and validation')
 } finally {
+  await new Promise(resolve => apiServer.close(resolve))
   await rm(dir, { recursive: true, force: true })
 }

@@ -128,6 +128,7 @@ export function emptyModel(id) {
     formProps: {},
     initialValues: {},
     effects: '',
+    api: {},
     updatedAt: new Date().toISOString(),
   }
 }
@@ -146,6 +147,7 @@ export function normalizeModel(raw, id) {
     formProps: isPlainObject(value.formProps) ? value.formProps : {},
     initialValues: isPlainObject(value.initialValues) ? value.initialValues : {},
     effects: typeof value.effects === 'string' ? value.effects : '',
+    api: isPlainObject(value.api) ? value.api : {},
     ...(typeof value.updatedAt === 'string' ? { updatedAt: value.updatedAt } : {}),
   }
 }
@@ -317,6 +319,79 @@ function upsertField(model, op) {
       next[extraKey] = cloneJson(extraValue)
     }
   }
+  if (op.apiOptions !== undefined) {
+    if (!isPlainObject(op.apiOptions)) throw new Error('apiOptions must be an object')
+    const options = op.apiOptions
+    if (typeof options.path !== 'string' || options.path.trim() === '') throw new Error('apiOptions.path is required')
+    const method = options.method === undefined ? 'GET' : String(options.method).toUpperCase()
+    if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      throw new Error('apiOptions.method must be GET, POST, PUT, PATCH, or DELETE')
+    }
+    if (options.query !== undefined && !isPlainObject(options.query)) throw new Error('apiOptions.query must be an object')
+    if (options.queryFields !== undefined && !isPlainObject(options.queryFields)) {
+      throw new Error('apiOptions.queryFields must be an object')
+    }
+    if (options.params !== undefined && !isPlainObject(options.params)) throw new Error('apiOptions.params must be an object')
+    if (options.pathParams !== undefined && !isPlainObject(options.pathParams)) {
+      throw new Error('apiOptions.pathParams must be an object')
+    }
+    if (options.headers !== undefined && !isPlainObject(options.headers)) throw new Error('apiOptions.headers must be an object')
+    if (options.dataPath !== undefined && typeof options.dataPath !== 'string') {
+      throw new Error('apiOptions.dataPath must be a string')
+    }
+    const queryFields = options.queryFields ?? {}
+    for (const field of Object.values(queryFields)) {
+      if (typeof field !== 'string' || field.trim() === '') throw new Error('apiOptions.queryFields values must be field paths')
+    }
+    const pathParams = options.pathParams ?? {}
+    for (const field of Object.values(pathParams)) {
+      if (typeof field !== 'string' || field.trim() === '') throw new Error('apiOptions.pathParams values must be field paths')
+    }
+    const labelField = options.labelField === undefined ? 'label' : String(options.labelField)
+    const valueField = options.valueField === undefined ? 'value' : String(options.valueField)
+    const queryParts = []
+    for (const [key, value] of Object.entries(options.query ?? {})) {
+      queryParts.push(`${JSON.stringify(key)}: ${JSON.stringify(value)}`)
+    }
+    const dependencies = {}
+    for (const [parameter, field] of Object.entries(queryFields)) {
+      const fieldExpression = String(field).split('.').reduce(
+        (expression, part) => `${expression}?.[${JSON.stringify(part)}]`,
+        '$form.values',
+      )
+      queryParts.push(`${JSON.stringify(parameter)}: ${fieldExpression}`)
+      dependencies[String(field)] = String(field)
+    }
+    const paramsParts = []
+    for (const [parameter, value] of Object.entries(options.params ?? {})) {
+      paramsParts.push(`${JSON.stringify(parameter)}: ${JSON.stringify(value)}`)
+    }
+    for (const [parameter, field] of Object.entries(pathParams)) {
+      const fieldExpression = String(field).split('.').reduce(
+        (expression, part) => `${expression}?.[${JSON.stringify(part)}]`,
+        '$form.values',
+      )
+      paramsParts.push(`${JSON.stringify(parameter)}: ${fieldExpression}`)
+      dependencies[String(field)] = String(field)
+    }
+    const requestParts = [
+      `method: ${JSON.stringify(method)}`,
+      `path: ${JSON.stringify(options.path)}`,
+    ]
+    if (paramsParts.length > 0) requestParts.push(`params: { ${paramsParts.join(', ')} }`)
+    requestParts.push(`query: { ${queryParts.join(', ')} }`)
+    if (options.headers !== undefined) requestParts.push(`headers: ${JSON.stringify(options.headers)}`)
+    if (options.body !== undefined) requestParts.push(`body: ${JSON.stringify(options.body)}`)
+    const rowsExpression = options.dataPath === undefined
+      ? '(Array.isArray(data) ? data : (data?.data ?? data?.items ?? data?.list ?? []))'
+      : `${JSON.stringify(options.dataPath)}.split('.').reduce((value, key) => value?.[key], data) ?? []`
+    const mapExpression = `rows.map((item) => { if (Array.isArray(item)) return { label: String(item), value: item }; if (item !== null && typeof item === 'object') return { label: item[${JSON.stringify(labelField)}] ?? item.label ?? item.name ?? item[${JSON.stringify(valueField)}] ?? item.value ?? item.id, value: item[${JSON.stringify(valueField)}] ?? item.value ?? item.id ?? item[${JSON.stringify(labelField)}] }; return { label: String(item), value: item } })`
+    const expression = `$api({ ${requestParts.join(', ')} }).then((data) => { const rows = ${rowsExpression}; $self.setDataSource(${mapExpression}) })`
+    next['x-reactions'] = {
+      ...(Object.keys(dependencies).length > 0 ? { dependencies } : {}),
+      fulfill: { run: `{{ ${expression} }}` },
+    }
+  }
   parent.properties[key] = next
 }
 
@@ -381,6 +456,21 @@ export function applyOps(model, ops) {
         next.effects = op.code
         break
       }
+      case 'set-api-submit': {
+        if (typeof op.path !== 'string' || op.path.trim() === '') throw new Error('submit API path is required')
+        const method = op.method === undefined ? 'POST' : String(op.method).toUpperCase()
+        if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+          throw new Error('submit API method must be GET, POST, PUT, PATCH, or DELETE')
+        }
+        if (op.headers !== undefined && !isPlainObject(op.headers)) throw new Error('submit API headers must be an object')
+        next.api = isPlainObject(next.api) ? { ...next.api } : {}
+        next.api.submit = {
+          method,
+          path: op.path,
+          ...(op.headers === undefined ? {} : { headers: JSON.parse(JSON.stringify(op.headers)) }),
+        }
+        break
+      }
       default:
         throw new Error(`unknown op: ${op.op}`)
     }
@@ -427,7 +517,8 @@ function checkComponent(issues, field, path, components) {
     pushIssue(issues, 'warning', 'SELECT_MULTIPLE', 'Select with an array field should set x-component-props.multiple to true.', path)
   }
   if (OPTION_COMPONENTS.has(component) && (!Array.isArray(field.enum) || field.enum.length === 0)) {
-    pushIssue(issues, 'warning', 'COMPONENT_OPTIONS', `${component} needs a non-empty enum for its options.`, path)
+    const hasApiOptions = JSON.stringify(field['x-reactions'] ?? '').includes('$api')
+    if (!hasApiOptions) pushIssue(issues, 'warning', 'COMPONENT_OPTIONS', `${component} needs a non-empty enum for its options.`, path)
   }
 }
 
@@ -573,6 +664,16 @@ export function validateModel(model) {
     }
     if (model.effects !== undefined && typeof model.effects !== 'string') {
       pushIssue(issues, 'error', 'FORM_EFFECTS', 'Form effects must be a string.')
+    }
+    if (model.api !== undefined && !isPlainObject(model.api)) {
+      pushIssue(issues, 'error', 'FORM_API', 'Form API configuration must be an object.')
+    } else if (isPlainObject(model.api?.submit)) {
+      if (typeof model.api.submit.path !== 'string' || model.api.submit.path.trim() === '') {
+        pushIssue(issues, 'error', 'FORM_API_SUBMIT', 'API submit path must be a string.')
+      }
+      if (typeof model.api.submit.method !== 'string') {
+        pushIssue(issues, 'error', 'FORM_API_SUBMIT', 'API submit method must be a string.')
+      }
     }
     if (!isPlainObject(model.schema)) {
       pushIssue(issues, 'error', 'SCHEMA', 'Formily schema must be an object.')

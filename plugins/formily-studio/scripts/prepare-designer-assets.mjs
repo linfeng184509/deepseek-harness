@@ -43,11 +43,17 @@ const withInitialValues = withWorkerPaths.replace(
   previewNeedle,
   'const e=di(d_({initialValues:n.tree?.props?.initialValues||{}}))',
 )
+const previewScopeNeedle = 'x(yon,{schema:r},null)'
+if (!withInitialValues.includes(previewScopeNeedle)) throw new Error('built designer preview SchemaField call changed')
+const withApiScope = withInitialValues.replace(
+  previewScopeNeedle,
+  'x(yon,{schema:r,scope:{$api:(...args)=>window.__FORMILY_DESIGNER__?.request?.(...args)}},null)',
+)
 
 await rm(outputRoot, { recursive: true, force: true })
 await mkdir(outputRoot, { recursive: true })
 await cp(path.join(sourceRoot, 'docs', 'assets'), path.join(outputRoot, 'assets'), { recursive: true })
-await writeFile(path.join(outputRoot, 'assets', path.basename(scriptSource)), withInitialValues, 'utf8')
+await writeFile(path.join(outputRoot, 'assets', path.basename(scriptSource)), withApiScope, 'utf8')
 await rename(path.join(outputRoot, 'assets', path.basename(scriptSource)), path.join(outputRoot, 'assets', 'designer.js'))
 await rename(path.join(outputRoot, 'assets', path.basename(styleSource)), path.join(outputRoot, 'assets', 'designer.css'))
 const stylePath = path.join(outputRoot, 'assets', 'designer.css')

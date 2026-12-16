@@ -35,13 +35,15 @@
 
 - `formily_edit`：创建或更新一个表单。支持：
   - `set-form {name, description?}`
-  - `upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?}`
+  - `upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?, apiOptions?}`
   - `remove-field {name}`
   - `set-schema {schema}`（替换完整 Schema）
   - `set-initial-values {values}`
   - `set-form-props {props}`（表单级布局属性，如 labelCol、wrapperCol、layout）
   - `set-form-effects {code}`（写入生成的 React 组件使用的 JavaScript effects 代码）
+  - `set-api-submit {method?, path, headers?}`（表单提交接口）
 - `formily_inspect`：列出表单，或读取摘要、字段列表、检查项、Schema、生成代码和原始模型。
+- `formily_api`：根据提供的 REST API 网站地址读取 OpenAPI/Swagger 文档（JSON、YAML 或可发现文档地址的 Swagger UI 页面），保存 API base URL 和接口摘要，并返回接口列表。
 
 嵌套字段用点号路径维护，例如：
 
@@ -57,7 +59,7 @@
 
 ## 字段与组件
 
-字段类型：`string`、`number`、`boolean`、`array`、`object`。
+字段类型：`string`、`number`、`boolean`、`array`、`object`、`void`。
 
 工具字段支持：`Input`、`Input.TextArea`、`Password`、`InputNumber`、`Select`、`Radio.Group`、`Checkbox`、`Checkbox.Group`、`Switch`、`DatePicker`、`TimePicker`。设计器还支持 `Rate`、`Slider`、`TreeSelect`、`Cascader`、`Transfer`、`Upload`、`ObjectContainer`、`Card`、`Space`、`FormGrid`、`FormLayout`、`FormTab`、`FormCollapse`、`ArrayCards`、`ArrayTable`、`Text`、`Form`。设计器预览使用 Element Plus 组件；生成的 React 代码把 `InputNumber` 映射为 `@formily/antd` 的 `NumberPicker`。
 
@@ -80,6 +82,18 @@
 
 `upsert-field` 的 `extra` 可以合并任意 Formily 字段 Schema 键，`reactions` 设置 `x-reactions`，`items` 设置数组项 Schema，`rules` 设置 `x-validator`；`set-schema` 可写入完整 Formily Schema。纯 JS 函数（如自定义 validator/reaction 函数）不能存进 JSON，请使用表达式字符串，或在生成的 React 代码中补充函数实现；表单级 effects 使用 `set-form-effects` 写入生成代码。
 
+## REST API 集成
+
+1. 在对话中提供 REST API 网站地址，例如 OpenAPI/Swagger 文档地址或 Swagger UI 页面。
+2. 模型调用 `formily_api {form, url}` 读取文档，工具保存 `baseUrl`、`headers` 和接口摘要；返回的接口列表包含 method、path、summary、参数、请求字段和响应字段。可以用 `search` 过滤接口。
+3. 模型把匹配的接口绑定到表单交互位置：
+   - 选项加载：`upsert-field {..., component: "Select", apiOptions: {method: "GET", path: "/roles", valueField: "id", labelField: "name", dataPath: "data", queryFields: {country: "country"}}}`。`params` 设置静态路径参数；`pathParams` 把路径占位符映射到表单字段；`queryFields` 把查询参数映射到表单字段；动态字段变化时会重新请求。
+   - 表单提交：`set-api-submit {method: "POST", path: "/users"}`。
+   - 自定义调用：在 `x-reactions` 表达式中使用 `$api({ method, path, query, params, headers, body })`，并用 `$self.setDataSource(...)` 设置字段数据源。
+4. 设计器预览和生成的 React 代码都提供 `$api`，使用保存的 `baseUrl` 和 `headers`；相对路径按 base URL 解析。设计器预览通过 Formily `x-reactions` 执行接口调用，生成的 React 代码还提供表单提交调用。
+
+运行时请求从浏览器发出，目标 REST API 需要允许设计器/前端页面的跨域访问（CORS）。`headers` 会保存在表单模型和生成的 React 代码中，请勿把长期有效的密钥提交到公共仓库。
+
 ## 使用
 
 1. 在对话中描述表单，例如：“帮我做一个用户注册表单：姓名、邮箱、角色（管理员/成员）、订阅通知。”
@@ -87,6 +101,8 @@
 3. 打开右侧栏，在引导页点击 **Formily 表单**，直接在设计器中拖拽组件、调整属性、编辑 Schema 和预览。
 4. 点击面板的 **保存** 或 **发布** 写回工作区；也可以让模型继续用 `formily_edit` 修改。
 5. 把 `<id>.schema.json` 或 `<id>.tsx` 放进前端项目。生成的 React 代码默认使用 `@formily/antd`。
+
+提供 REST API 地址时，模型会先调用 `formily_api` 读取接口，再把选项加载、联动查询或表单提交绑定到对应字段/表单操作上。
 
 ## 实现说明
 

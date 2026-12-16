@@ -241,6 +241,7 @@ function createDesignerController() {
     loadedFormId: '',
     loadedUpdatedAt: '',
     lastLoadedSchema: null,
+    apiConfig: {},
     pending: null,
     view: 'DESIGNABLE',
     originalMonaco: undefined,
@@ -331,6 +332,40 @@ function createDesignerController() {
       api.originalMonaco = undefined
       api.monacoCaptured = false
     },
+    async request(options = {}) {
+      const config = isRecord(api.apiConfig) ? api.apiConfig : {}
+      const baseUrl = typeof config.baseUrl === 'string' ? config.baseUrl : ''
+      let path = typeof options.path === 'string' ? options.path : ''
+      for (const [key, value] of Object.entries(isRecord(options.params) ? options.params : {})) {
+        if (value !== undefined && value !== null) path = path.replaceAll(`{${key}}`, encodeURIComponent(String(value)))
+      }
+      const url = new URL(path, baseUrl || window.location.origin)
+      for (const [key, value] of Object.entries(isRecord(options.query) ? options.query : {})) {
+        if (value !== undefined && value !== null) url.searchParams.set(key, String(value))
+      }
+      const method = typeof options.method === 'string' ? options.method.toUpperCase() : 'GET'
+      const headers = {
+        ...(isRecord(config.headers) ? config.headers : {}),
+        ...(isRecord(options.headers) ? options.headers : {}),
+      }
+      const init = { method, headers }
+      if (options.body !== undefined) {
+        if (!Object.keys(headers).some(key => key.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json'
+        init.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body)
+      }
+      const response = await fetch(url, init)
+      if (!response.ok) {
+        let detail = ''
+        try {
+          detail = await response.text()
+        } catch (error) {
+          void error
+        }
+        throw new Error(`API ${response.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`)
+      }
+      const contentType = response.headers.get('content-type') || ''
+      return contentType.includes('application/json') ? response.json() : response.text()
+    },
     installSaveHook() {
       api.saveHook = payload => {
         void api.saveFromDesigner(payload)
@@ -346,8 +381,9 @@ function createDesignerController() {
     storageValue(schema, formProps) {
       return JSON.stringify({ form: formProps ?? {}, schema })
     },
-    loadSchema(schema, formProps, updatedAt, initialValues = {}) {
+    loadSchema(schema, formProps, updatedAt, initialValues = {}, apiConfig = {}) {
       if (!api.loaded || api.engine === null || api.toTree === null) return
+      api.apiConfig = isRecord(apiConfig) ? apiConfig : {}
       const form = { ...(isRecord(formProps) ? formProps : {}) }
       if (isRecord(initialValues)) form.initialValues = initialValues
       api.engine.setCurrentTree(api.toTree({ form, schema }))
@@ -368,7 +404,7 @@ function createDesignerController() {
       if (!api.loaded || api.pending === null) return
       const pending = api.pending
       api.pending = null
-      api.loadSchema(pending.schema, pending.formProps, pending.updatedAt, pending.initialValues)
+      api.loadSchema(pending.schema, pending.formProps, pending.updatedAt, pending.initialValues, pending.apiConfig)
       api.loadedFormId = pending.formId
     },
     adoptExisting() {
@@ -376,6 +412,7 @@ function createDesignerController() {
       const node = document.querySelector('#formily-designer-app')
       const existing = window.__FORMILY_DESIGNER__ ?? node?.__FORMILY_DESIGNER__
       if (existing && !existing.container) existing.container = node ?? undefined
+      if (existing && !window.__FORMILY_DESIGNER__) window.__FORMILY_DESIGNER__ = existing
       if (!existing || !existing.app || !existing.engine || !existing.container) return false
       if (!existing.container._vnode) return false
       if (typeof existing.toSchema !== 'function' || typeof existing.toTree !== 'function') return false
@@ -390,6 +427,7 @@ function createDesignerController() {
       api.injectStyles()
       api.setupMonacoEnvironment()
       api.installSaveHook()
+      existing.request = options => api.request(options)
       return true
     },
     ensureApp() {
@@ -421,6 +459,8 @@ function createDesignerController() {
         api.setLanguageFn = typeof exposed.setLanguage === 'function' ? exposed.setLanguage : null
         api.getLanguageFn = typeof exposed.getLanguage === 'function' ? exposed.getLanguage : null
         api.loaded = true
+        exposed.request = options => api.request(options)
+        if (!window.__FORMILY_DESIGNER__) window.__FORMILY_DESIGNER__ = exposed
         api.applyPending()
         api.setView(api.view)
         api.setStatus('idle')
@@ -436,7 +476,7 @@ function createDesignerController() {
       })
       return api.importPromise
     },
-    attach(host, schema, formId, formProps, cwd, view = 'DESIGNABLE', updatedAt = '', initialValues = {}) {
+    attach(host, schema, formId, formProps, cwd, view = 'DESIGNABLE', updatedAt = '', initialValues = {}, apiConfig = {}) {
       if (api.disposed) return
       api.formId = formId
       api.formProps = formProps ?? {}
@@ -449,13 +489,13 @@ function createDesignerController() {
       api.detachRequested = false
       if (api.loaded) {
         if (api.loadedFormId !== formId) {
-          api.loadSchema(schema, formProps, updatedAt, initialValues)
+          api.loadSchema(schema, formProps, updatedAt, initialValues, apiConfig)
           api.loadedFormId = formId
           api.setStatus('idle')
         }
         api.setView(view)
       } else {
-        api.pending = { schema, formProps, formId, updatedAt, initialValues }
+        api.pending = { schema, formProps, formId, updatedAt, initialValues, apiConfig }
       }
       api.ensureApp().catch(error => {
         void error
@@ -466,16 +506,16 @@ function createDesignerController() {
       if (api.loaded) api.container.remove()
       else api.detachRequested = true
     },
-    reload(schema, formId, formProps, updatedAt = '', initialValues = {}) {
+    reload(schema, formId, formProps, updatedAt = '', initialValues = {}, apiConfig = {}) {
       api.formId = formId
       api.formProps = formProps ?? {}
       api.adoptExisting()
       if (api.loaded) {
-        api.loadSchema(schema, formProps, updatedAt, initialValues)
+        api.loadSchema(schema, formProps, updatedAt, initialValues, apiConfig)
         api.loadedFormId = formId
         api.setStatus('idle')
       } else {
-        api.pending = { schema, formProps, formId, updatedAt, initialValues }
+        api.pending = { schema, formProps, formId, updatedAt, initialValues, apiConfig }
         try {
           localStorage.setItem(DESIGNER_STORAGE_KEY, api.storageValue(schema, formProps))
         } catch (error) {
@@ -483,7 +523,7 @@ function createDesignerController() {
         }
       }
     },
-    sync(schema, formId, formProps, updatedAt, initialValues = {}) {
+    sync(schema, formId, formProps, updatedAt, initialValues = {}, apiConfig = {}) {
       if (!api.loaded) {
         api.adoptExisting()
         if (!api.loaded) return false
@@ -496,7 +536,7 @@ function createDesignerController() {
         api.setStatus('stale', '')
         return false
       }
-      api.loadSchema(schema, formProps, updatedAt, initialValues)
+      api.loadSchema(schema, formProps, updatedAt, initialValues, apiConfig)
       api.loadedFormId = formId
       api.setStatus('idle')
       return true
@@ -624,12 +664,12 @@ function Page(props) {
     if (!active || !designer) return undefined
     const host = designerHostRef.current
     if (!host) return undefined
-    designer.attach(host, active.schema, active.id, active.formProps ?? {}, cwd, 'DESIGNABLE', active.updatedAt, active.initialValues ?? {})
+    designer.attach(host, active.schema, active.id, active.formProps ?? {}, cwd, 'DESIGNABLE', active.updatedAt, active.initialValues ?? {}, active.api ?? {})
     return () => designer.detach()
   }, [active?.id, cwd, designer])
   React.useEffect(() => {
     if (!active || !designer) return
-    designer.sync(active.schema, active.id, active.formProps ?? {}, active.updatedAt, active.initialValues ?? {})
+    designer.sync(active.schema, active.id, active.formProps ?? {}, active.updatedAt, active.initialValues ?? {}, active.api ?? {})
   }, [active?.updatedAt, active?.id, cwd, designer])
   if (!active && state === null && error === '') {
     return (
@@ -696,7 +736,7 @@ function Page(props) {
           </select>
           <ToolbarButton label={t('saveDesigner')} onClick={() => { if (designer) void designer.saveCurrent() }} />
           <ToolbarButton label={t('publishDesigner')} onClick={() => { if (designer) void designer.saveCurrent() }} />
-          <ToolbarButton label={t('reloadDesigner')} onClick={() => { if (designer) designer.reload(active.schema, active.id, active.formProps ?? {}, active.updatedAt, active.initialValues ?? {}) }} />
+          <ToolbarButton label={t('reloadDesigner')} onClick={() => { if (designer) designer.reload(active.schema, active.id, active.formProps ?? {}, active.updatedAt, active.initialValues ?? {}, active.api ?? {}) }} />
         </div>
         {statusText !== '' ? <div style={{ marginTop: 6, fontSize: 11, lineHeight: '16px', color: statusColor }}>{statusText}</div> : null}
       </header>

@@ -10,12 +10,13 @@ import { promises as fsp } from 'node:fs'
 import { applyOps, isFormId, isPlainObject, validateModel } from './src/model.js'
 import { formDirectory, formFiles, listForms, newForm, readArtifact, readForm, writeForm } from './src/files.js'
 import { toReactCode } from './src/codegen.js'
+import { fetchApiSummary } from './src/api.js'
 
 export const name = 'formily-studio'
 
 export const inject = ['tools']
 
-const OPS = ['set-form', 'upsert-field', 'remove-field', 'set-schema', 'set-initial-values', 'set-form-props', 'set-form-effects']
+const OPS = ['set-form', 'upsert-field', 'remove-field', 'set-schema', 'set-initial-values', 'set-form-props', 'set-form-effects', 'set-api-submit']
 
 const DESIGNER_ROOT = path.resolve(import.meta.dirname, 'designer')
 
@@ -37,16 +38,26 @@ Use \`formily_edit\` to create or update one Formily JSON Schema form and \`form
 - Form initial values are stored separately from the schema, used by the designer preview and generated React code, and maintained with \`set-initial-values\`.
 - Formily JS functions such as createEffect callbacks or custom validator/reaction functions are not JSON. Use expression strings in x-reactions/x-validator or add the functions in the generated React code.
 - Use \`set-form-effects {code}\` to store JavaScript effects code for the generated React component. The code is inserted inside \`createForm({ effects(form) { ... } })\` with the Formily effect hooks available; the designer preview executes x-reactions expressions, while arbitrary JS effects run in the generated app.
+- When the user provides a REST API website address, call \`formily_api {form, url}\` to fetch its OpenAPI/Swagger document. The tool stores the base URL and endpoint summary in the form and returns the endpoints; use \`search\` to narrow the list. Bind the correct endpoint to the interaction with \`upsert-field apiOptions\` for option loading or \`set-api-submit\` for form submission. Custom interactions can use \`extra\`/\`reactions\` expressions that call \`$api({...})\`; \`$api\` and \`$self\` are available in x-reactions expressions. The designer preview and generated React code provide \`$api\` with the stored base URL and headers.
+
+### REST API integration
+
+- Call \`formily_api {form, url}\` with the provided REST API website address. It accepts an OpenAPI/Swagger JSON or YAML document URL and Swagger UI HTML pages that expose a spec URL. It stores \`documentUrl\`, \`baseUrl\`, \`headers\`, and an endpoint summary; the returned list includes method, path, summary, parameters, request fields, and response fields.
+- Choose an endpoint whose parameters and response fields match the interaction. For a Select/Radio/Checkbox/Cascader/TreeSelect, use \`upsert-field\` with \`apiOptions: {method?, path, params?, pathParams?, query?, queryFields?, headers?, body?, dataPath?, valueField?, labelField?}\`. \`params\` sets static path parameters; \`pathParams\` maps path parameter names to form field paths; \`queryFields\` maps query parameter names to form field paths and both dynamic maps re-run the request when those fields change. \`dataPath\` selects the response array; \`valueField\`/\`labelField\` map response items to options.
+- For form submission, use \`set-api-submit {method?, path, headers?}\`. The generated React component submits form values to that endpoint.
+- For custom API calls, write x-reactions expressions using \`$api({ method, path, query, params, headers, body })\` and \`$self.setDataSource(...)\`. The preview and generated code resolve relative paths against the stored base URL.
+- Do not invent endpoints, parameters, or field names. Use the endpoint summary returned by \`formily_api\`; if the document is unavailable, ask the user for the OpenAPI/Swagger JSON or YAML URL.
 
 ### Operations
 
 - \`set-form {name, description?}\`
-- \`upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?, reactions?, items?, extra?}\`
+- \`upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?, reactions?, items?, extra?, apiOptions?}\`
 - \`remove-field {name}\`
 - \`set-schema {schema}\` (replaces the whole schema)
 - \`set-initial-values {values}\`
 - \`set-form-props {props}\` (form-level layout props such as labelCol, wrapperCol, layout)
 - \`set-form-effects {code}\` (JavaScript effects code for the generated React component)
+- \`set-api-submit {method?, path, headers?}\` (form submission endpoint)
 
 ### Workflow
 
@@ -109,6 +120,37 @@ function fieldLines(schema) {
 
 function summaryText(model, report) {
   return `${model.name} (${model.id}) | fields ${report.stats.fields} | components ${report.stats.components} | errors ${report.stats.errors} | warnings ${report.stats.warnings}`
+}
+
+function apiSummaryText(formId, api, search = '') {
+  const lines = [
+    `API for ${formId}${api.title ? ` | ${api.title}${api.version ? ` ${api.version}` : ''}` : ''}`,
+  ]
+  if (api.documentUrl) lines.push(`Document: ${api.documentUrl}`)
+  lines.push(`Base URL: ${api.baseUrl || '(not set)'}`)
+  if (isPlainObject(api.submit)) lines.push(`Submit: ${String(api.submit.method)} ${String(api.submit.path)}`)
+  const endpoints = Array.isArray(api.endpoints) ? api.endpoints : []
+  const needle = search.trim().toLowerCase()
+  const filtered = needle === ''
+    ? endpoints
+    : endpoints.filter(endpoint => `${endpoint.method} ${endpoint.path} ${endpoint.summary ?? ''} ${endpoint.operationId ?? ''}`.toLowerCase().includes(needle))
+  lines.push(`Endpoints (${filtered.length}${needle ? ` matching "${search}"` : ''}):`)
+  if (filtered.length === 0) lines.push('- none')
+  for (const endpoint of filtered.slice(0, 60)) {
+    lines.push(`- ${endpoint.method} ${endpoint.path}${endpoint.operationId ? ` (${endpoint.operationId})` : ''}${endpoint.summary ? ` — ${endpoint.summary}` : ''}`)
+    if (Array.isArray(endpoint.parameters) && endpoint.parameters.length > 0) {
+      lines.push(`  parameters: ${endpoint.parameters.map(parameter => `${parameter.name}(${parameter.in}${parameter.required ? ', required' : ''}): ${parameter.type}`).join(', ')}`)
+    }
+    if (Array.isArray(endpoint.requestFields) && endpoint.requestFields.length > 0) {
+      lines.push(`  request: ${endpoint.requestFields.map(field => `${field.name}:${field.type}${field.required ? '*' : ''}`).join(', ')}`)
+    }
+    if (Array.isArray(endpoint.responseFields) && endpoint.responseFields.length > 0) {
+      lines.push(`  response: ${endpoint.responseFields.map(field => `${field.name}:${field.type}`).join(', ')}`)
+    }
+  }
+  if (filtered.length > 60) lines.push(`- ... ${filtered.length - 60} more endpoints; call formily_api with search to narrow them`)
+  if (api.truncated) lines.push('The stored endpoint list was truncated at 200 endpoints.')
+  return lines.join('\n')
 }
 
 function jsonResponse(res, value, status = 200) {
@@ -493,12 +535,13 @@ export function apply(ctx, config) {
       'Create or update one Formily JSON Schema form that is exported as a schema and React component.',
       'Pass `form` (ASCII slug) plus `ops`. Supported ops:',
       'set-form {name, description?};',
-      'upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?, reactions?, items?, extra?}; component names match the designer palette; layout containers use type void and nested fields use dotted names; reactions sets x-reactions, items sets the array item schema, and extra merges any Formily field schema keys;',
+      'upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?, reactions?, items?, extra?, apiOptions?}; component names match the designer palette; layout containers use type void and nested fields use dotted names; reactions sets x-reactions, items sets the array item schema, extra merges any Formily field schema keys, and apiOptions loads field options from a REST endpoint;',
       'remove-field {name};',
       'set-schema {schema};',
       'set-initial-values {values};',
       'set-form-props {props};',
-      'set-form-effects {code}.',
+      'set-form-effects {code};',
+      'set-api-submit {method?, path, headers?}.',
       'Existing fields are preserved when omitted. Dotted names create nested objects. The call returns findings and the written files.',
     ].join(' '),
     parameters: {
@@ -556,7 +599,7 @@ export function apply(ctx, config) {
   const inspectTool = {
     name: 'formily_inspect',
     description: [
-      'Read one Formily form: a summary with fields and findings, the schema, the generated React code, or the raw model.',
+      'Read one Formily form: a summary with fields and findings, the schema, the generated React code, the raw model, or the stored API configuration.',
       'Without `form`, lists the forms in the workspace `formily/` directory.',
     ].join(' '),
     parameters: {
@@ -564,7 +607,7 @@ export function apply(ctx, config) {
       additionalProperties: false,
       properties: {
         form: { type: 'string', description: 'Form id; omit to list forms.' },
-        detail: { type: 'string', enum: ['summary', 'schema', 'code', 'model'], description: 'summary (default), schema, code, or model.' },
+        detail: { type: 'string', enum: ['summary', 'schema', 'code', 'model', 'api'], description: 'summary (default), schema, code, model, or api.' },
       },
     },
     output: {
@@ -592,11 +635,16 @@ export function apply(ctx, config) {
       if (args?.detail === 'model') return { text: JSON.stringify(model, null, 2) }
       if (args?.detail === 'schema') return { text: JSON.stringify(model.schema, null, 2) }
       if (args?.detail === 'code') return { text: toReactCode(model) }
+      if (args?.detail === 'api') return { text: JSON.stringify(isPlainObject(model.api) ? model.api : {}, null, 2) }
       const report = validateModel(model)
       const lines = [summaryText(model, report), `Files: ${Object.values(formFiles(dir, formId)).join(' | ')}`]
       if (model.description) lines.push(`Description: ${model.description}`)
       if (isPlainObject(model.formProps) && Object.keys(model.formProps).length > 0) {
         lines.push(`Form props: ${JSON.stringify(model.formProps)}`)
+      }
+      if (isPlainObject(model.api) && (model.api.baseUrl || Array.isArray(model.api.endpoints) || model.api.submit)) {
+        const endpointCount = Array.isArray(model.api.endpoints) ? model.api.endpoints.length : 0
+        lines.push(`API: ${String(model.api.baseUrl ?? '(no base URL)')} | ${endpointCount} endpoints${isPlainObject(model.api.submit) ? ` | submit ${String(model.api.submit.method)} ${String(model.api.submit.path)}` : ''}`)
       }
       lines.push('')
       lines.push('Fields:')
@@ -609,11 +657,71 @@ export function apply(ctx, config) {
     },
   }
 
+  const apiTool = {
+    name: 'formily_api',
+    description: [
+      'Fetch an OpenAPI/Swagger REST API document for a form from a URL, store its base URL and endpoint summary, and return the endpoints.',
+      'Call with only `form` to read the stored API; use `search` to filter endpoints.',
+      'Supports JSON/YAML documents and Swagger UI HTML pages with a discoverable spec URL.',
+      'Bind endpoints to form interactions with `formily_edit` upsert-field `apiOptions` or `set-api-submit`.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['form'],
+      properties: {
+        form: { type: 'string', description: 'Form id.' },
+        url: { type: 'string', description: 'OpenAPI/Swagger JSON or YAML URL, or a Swagger UI page; omit to read the stored API.' },
+        baseUrl: { type: 'string', description: 'Optional runtime API base URL override.' },
+        headers: { type: 'object', additionalProperties: { type: 'string' }, description: 'Optional headers for fetching the document and for runtime API calls.' },
+        search: { type: 'string', description: 'Case-insensitive filter for returned endpoints.' },
+      },
+    },
+    output: {
+      schema: { type: 'object', properties: { text: { type: 'string' } } },
+      render: (args, value) => [{ type: 'text', text: value.text ?? '' }],
+    },
+    presentCall: args => ({ card: 'generic', title: `Formily API | ${String(args?.form ?? 'form')}`, kind: args?.url ? 'edit' : 'read' }),
+    async execute(args, exec) {
+      const formId = String(args?.form ?? '').trim()
+      if (!isFormId(formId)) throw new Error('form must be an ASCII slug matching [A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+      const cwd = sessionCwd(ctx, exec)
+      const dir = formDirectory(cwd, settings.directory)
+      const model = await readForm(dir, formId)
+      if (model === undefined) throw new Error(`form ${formId} does not exist in ${dir}; create it with formily_edit`)
+      const search = typeof args?.search === 'string' ? args.search : ''
+      const url = typeof args?.url === 'string' ? args.url.trim() : ''
+      if (url === '') {
+        const api = isPlainObject(model.api) ? model.api : {}
+        if (Object.keys(api).length === 0) return { text: `No API source is stored for ${formId}. Call formily_api with a URL.` }
+        return { text: apiSummaryText(formId, api, search) }
+      }
+      if (args?.headers !== undefined && !isPlainObject(args.headers)) throw new Error('headers must be an object')
+      if (args?.baseUrl !== undefined && typeof args.baseUrl !== 'string') throw new Error('baseUrl must be a string')
+      try {
+        const summary = await fetchApiSummary(url, { baseUrl: args?.baseUrl, headers: args?.headers })
+        const next = {
+          ...model,
+          api: { ...(isPlainObject(model.api) ? model.api : {}), ...summary.api },
+          updatedAt: new Date().toISOString(),
+        }
+        validateModel(next)
+        const files = await writeForm(dir, next)
+        store.latest = { dir, id: formId }
+        return { text: `${apiSummaryText(formId, next.api, search)}\nFiles: ${Object.values(files).join(' | ')}` }
+      } catch (error) {
+        throw new Error(error instanceof Error ? error.message : String(error))
+      }
+    },
+  }
+
   const disposeEdit = ctx.tools.register(editTool)
   const disposeInspect = ctx.tools.register(inspectTool)
+  const disposeApi = ctx.tools.register(apiTool)
   ctx.effect(() => () => {
     disposeEdit()
     disposeInspect()
+    disposeApi()
   }, 'formily-studio: tools')
 
   ctx.inject(['webServer'], webCtx => {
