@@ -71,7 +71,7 @@ Use \`formily_edit\` to create or update one Formily JSON Schema form and \`form
 
 const PROJECT_GUIDANCE = `## Formily frontend projects
 
-Use \`formily_project\` to create and manage a standalone Vite + TypeScript frontend project for the workspace forms. Choose \`framework: "react"\` (React 18 + antd 4 + @formily/antd) or \`framework: "vue"\` (Vue 3 + Element Plus + @formily/vue + @formily/element-plus). The generated project includes a layout, a sidebar menu, a route per form, and a registry in \`src/forms/registry.ts\`.
+Use \`formily_project\` to create and manage a standalone Vite + TypeScript frontend project for the workspace forms. Choose \`framework: "react"\` (React 18 + antd 4 + @formily/antd + Zustand) or \`framework: "vue"\` (Vue 3 + Element Plus + @formily/vue + @formily/element-plus + Pinia). The generated project includes a layout, a sidebar menu, a route per form, a registry in \`src/forms/registry.ts\`, and a state store (\`src/store/app.ts\` for React, \`src/stores/app.ts\` for Vue). It also includes a shared HTTP client in \`src/services/http.ts\`, a WebSocket client in \`src/services/websocket.ts\`, and framework routing (react-router-dom or vue-router).
 
 ### Actions
 
@@ -91,7 +91,7 @@ Use \`formily_project\` to create and manage a standalone Vite + TypeScript fron
 2. Call \`install\` to install dependencies.
 3. Call \`build\` to verify the generated frontend; fix any TypeScript or build errors before reporting success.
 4. After editing a form, call \`sync\` to update \`src/forms/<id>.tsx\` (React) or \`src/forms/<id>.vue\` (Vue) and the registry. Forms are regenerated from the current workspace model, so do not hand-edit the generated component unless the user asks for custom code.
-5. The React project uses React 18, antd 4, @formily/antd 2.3.7, @formily/core 2.3.7, @formily/react 2.3.7, Vite, and TypeScript. The Vue project uses Vue 3, Element Plus, @formily/vue 2.3.7, @formily/element-plus 1.1.0, Vite, and TypeScript. Run the dev server with the project's \`npm run dev\` command.
+5. The React project uses React 18, antd 4, @formily/antd 2.3.7, @formily/core 2.3.7, @formily/react 2.3.7, Zustand, react-router-dom, Vite, and TypeScript. The Vue project uses Vue 3, Element Plus, @formily/vue 2.3.7, @formily/element-plus 1.1.0, Pinia, vue-router, Vite, and TypeScript. Generated forms sync values by form id, record submission state in the store, and use \`src/services/http.ts\` for API calls. Use \`src/services/websocket.ts\` with the React \`useWebSocket\` hook (\`src/hooks/useWebSocket.ts\`) or Vue composable (\`src/composables/useWebSocket.ts\`) for live connections. Run the dev server with the project's \`npm run dev\` command.
 6. For a third-party component library, call \`register-component\` with the component name, module specifier, and export name, then use that component name in the form schema (via \`upsert-field\` or \`set-schema\`). The designer preview warns for components it cannot render, but the generated React/Vue project renders them through the custom component map.
 7. The form panel remains the visual designer; use \`formily_project\` to manage the frontend application that hosts the forms.`
 
@@ -754,6 +754,7 @@ export function apply(ctx, config) {
     name: 'formily_project',
     description: [
       'Create and manage a standalone Vite + TypeScript Formily frontend project for the workspace forms, using React or Vue.',
+      'React projects include Zustand; Vue projects include Pinia. Generated forms sync values and submission state with the store.',
       'Actions: create, sync, add-form, remove-form, register-component, remove-component, install, build, status.',
       'create scaffolds the project (framework react or vue) and integrates existing forms; sync regenerates every workspace form and the registry; register-component adds a third-party component to the generated custom component map; install/build run npm, pnpm, or yarn; status reports integrated forms, dependencies, custom components, and build output.',
     ].join(' '),

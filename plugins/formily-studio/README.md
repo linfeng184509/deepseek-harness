@@ -101,9 +101,32 @@
 
 设计器负责表单本身；`formily_project` 负责表单所在的前端应用。它会生成一个独立的 Vite + TypeScript + Formily 项目，支持 React 和 Vue：
 
-- React：React 18、antd 4、`@formily/core`、`@formily/react`、`@formily/antd` 2.3.7、`react-router-dom`；表单文件为 `src/forms/<id>.tsx`。
-- Vue：Vue 3、Element Plus、`@formily/core`、`@formily/vue`、`@formily/element-plus` 1.1.0、`vue-router`；表单文件为 `src/forms/<id>.vue`。
+- React：React 18、antd 4、`@formily/core`、`@formily/react`、`@formily/antd` 2.3.7、`react-router-dom`、Zustand；表单文件为 `src/forms/<id>.tsx`，状态存储在 `src/store/app.ts`。
+- Vue：Vue 3、Element Plus、`@formily/core`、`@formily/vue`、`@formily/element-plus` 1.1.0、`vue-router`、Pinia；表单文件为 `src/forms/<id>.vue`，状态存储在 `src/stores/app.ts`。
 - 两种框架都生成 `src/forms/registry.ts`、侧边菜单、每个表单的路由和布局；工作区同时生成 `<id>.tsx` 和 `<id>.vue` 两种组件代码。
+- 状态管理：React 使用 Zustand，Vue 使用 Pinia。Store 保存当前表单、按表单 id 索引的表单值、提交中状态和最近一次提交结果；生成的表单组件会同步值并记录提交结果，`FormPage` 会设置当前表单。
+- 网络请求：`src/services/http.ts` 提供共享的 `apiRequest`，支持 base URL、路径参数、查询参数、请求头、JSON body 和响应解析；项目表单的 API 调用使用这个共享客户端。`VITE_API_BASE_URL` 可配置默认 base URL。
+- 路由：React 使用 `react-router-dom`，Vue 使用 `vue-router`；包含每个表单的路由、空状态页和 404 页面。
+- WebSocket：`src/services/websocket.ts` 提供 `WebSocketClient`，支持重连、心跳、消息解析和状态回调；React 提供 `src/hooks/useWebSocket.ts`，Vue 提供 `src/composables/useWebSocket.ts`。
+
+使用示例：
+
+```ts
+import { apiRequest } from './services/http'
+const users = await apiRequest({ method: 'GET', path: '/users', query: { page: 1 } })
+```
+
+```ts
+// React
+import { useWebSocket } from './hooks/useWebSocket'
+const { status, lastMessage, send } = useWebSocket({ url: 'ws://localhost:8080/ws' })
+
+// Vue
+import { useWebSocket } from './composables/useWebSocket'
+const { status, lastMessage, send } = useWebSocket({ url: 'ws://localhost:8080/ws' })
+```
+
+状态 Store 可通过 `useAppStore` 访问：`formValues[formId]`、`formSubmitting[formId]`、`lastSubmission[formId]` 和 `activeFormId`。React 使用 `src/store/app.ts`，Vue 使用 `src/stores/app.ts`。
 - 动作：
   - `create {directory?, name?, includeForms?, framework?}`：创建项目，默认目录 `formily-project`，`framework` 可选 `react`（默认）或 `vue`，默认把当前工作区表单集成进去。
   - `sync {directory?}`：重新生成所有工作区表单组件和注册表。

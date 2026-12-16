@@ -143,6 +143,18 @@ export function apiHelperLines(api) {
   ]
 }
 
+export function apiWrapperLines(api) {
+  const baseUrl = typeof api.baseUrl === 'string' ? api.baseUrl : ''
+  const headers = isPlainObject(api.headers) ? api.headers : {}
+  return [
+    `const apiConfig = { baseUrl: ${JSON.stringify(baseUrl)}, headers: ${JSON.stringify(headers)} }`,
+    '',
+    'const apiRequest = (options: ApiRequestOptions = {}) =>',
+    '  httpRequest({ ...options, baseUrl: apiConfig.baseUrl, headers: { ...apiConfig.headers, ...(options.headers ?? {}) } })',
+    '',
+  ]
+}
+
 /** Render the model's schema and initial values as a Formily React component. */
 export function toReactCode(model, options = {}) {
   const schema = isPlainObject(model.schema) ? model.schema : { type: 'object', properties: {} }
@@ -180,6 +192,9 @@ export function toReactCode(model, options = {}) {
   const hasInitialValues = Object.keys(initialValues).length > 0
   const effects = typeof model.effects === 'string' ? model.effects.trim() : ''
   const hasCustomComponents = options.customComponents === true
+  const hasStore = options.store === true
+  const useSharedHttp = options.http === true
+  const hasEffects = effects !== '' || hasStore
   const api = isPlainObject(model.api) ? model.api : {}
   const submitApi = isPlainObject(api.submit) ? api.submit : null
   const hasApi = (typeof api.baseUrl === 'string' && api.baseUrl.trim() !== '')
@@ -193,29 +208,36 @@ export function toReactCode(model, options = {}) {
     ' */',
     "import React from 'react'",
     "import { createForm } from '@formily/core'",
-    ...(effects === '' ? [] : ["import * as FormilyCore from '@formily/core'"]),
+    ...(hasEffects ? ["import * as FormilyCore from '@formily/core'"] : []),
     "import { createSchemaField } from '@formily/react'",
     `import { ${importList.join(', ')} } from '@formily/antd'`,
     ...(antdImportList.length === 0
       ? []
       : [`import { ${antdImportList.map(name => `${name} as Antd${name}`).join(', ')} } from 'antd'`]),
     ...(hasCustomComponents ? ["import { customComponents } from '../components'"] : []),
+    ...(hasStore ? ["import { useAppStore } from '../store/app'"] : []),
+    ...(hasApi && useSharedHttp ? ["import { apiRequest as httpRequest } from '../services/http'", "import type { ApiRequestOptions } from '../services/http'"] : []),
     '',
     `const schema = ${JSON.stringify(codeSchema, null, 2)}`,
     '',
     ...(hasText
       ? ['const Text = ({ children, value }: { children?: React.ReactNode; value?: React.ReactNode }) => <span>{children ?? value}</span>', '']
       : []),
-    ...(hasApi ? apiHelperLines(api) : []),
+    ...(hasApi ? (useSharedHttp ? apiWrapperLines(api) : apiHelperLines(api)) : []),
     'const form = createForm({',
     '  validateFirst: true,',
     ...(hasInitialValues ? [`  initialValues: ${JSON.stringify(initialValues, null, 2).replace(/\n/g, '\n  ')},`] : []),
-    ...(effects === '' ? [] : [
+    ...(hasEffects ? [
       '  effects(form) {',
       ...EFFECT_HOOK_LINES,
+      ...(hasStore ? [
+        '    onFormValuesChange((form) => {',
+        `      useAppStore.getState().setFormValues(${JSON.stringify(String(model.id))}, { ...form.values })`,
+        '    })',
+      ] : []),
       ...effects.split('\n').map(line => `    ${line}`),
       '  },',
-    ]),
+    ] : []),
     '})',
     '',
     `const formProps = ${JSON.stringify(formProps, null, 2)}`,
@@ -234,23 +256,58 @@ export function toReactCode(model, options = {}) {
     lines.push(`// Register these components in createSchemaField before using them: ${unsupported.join(', ')}.`)
     lines.push('')
   }
+  const formId = JSON.stringify(String(model.id))
+  if (hasStore && submitApi !== null) {
+    lines.push(
+      'const onAutoSubmit = async (values: any) => {',
+      '  const store = useAppStore.getState()',
+      `  store.setSubmitting(${formId}, true)`,
+      '  try {',
+      '    const result = await apiRequest({',
+      `      method: ${JSON.stringify(String(submitApi.method ?? 'POST'))},`,
+      `      path: ${JSON.stringify(String(submitApi.path ?? ''))},`,
+      '      body: values,',
+      ...(isPlainObject(submitApi.headers) ? [`      headers: ${JSON.stringify(submitApi.headers)},`] : []),
+      '    })',
+      `    store.setSubmission(${formId}, { ok: true, value: result })`,
+      '    return result',
+      '  } catch (error) {',
+      `    store.setSubmission(${formId}, { ok: false, error: error instanceof Error ? error.message : String(error) })`,
+      '    throw error',
+      '  } finally {',
+      `    store.setSubmitting(${formId}, false)`,
+      '  }',
+      '}',
+      '',
+    )
+  } else if (hasStore) {
+    lines.push(
+      'const onAutoSubmit = (values: any) => {',
+      `  useAppStore.getState().setSubmission(${formId}, { ok: true, value: values })`,
+      '  console.log(values)',
+      '}',
+      '',
+    )
+  } else if (submitApi !== null) {
+    lines.push(
+      'const onAutoSubmit = (values: any) => apiRequest({',
+      `  method: ${JSON.stringify(String(submitApi.method ?? 'POST'))},`,
+      `  path: ${JSON.stringify(String(submitApi.path ?? ''))},`,
+      '  body: values,',
+      ...(isPlainObject(submitApi.headers) ? [`  headers: ${JSON.stringify(submitApi.headers)},`] : []),
+      '})',
+      '',
+    )
+  } else {
+    lines.push('const onAutoSubmit = (values: any) => console.log(values)', '')
+  }
   lines.push(
     `export default function ${functionName(model.id)}() {`,
     '  return (',
     '    <Form',
     '      {...formProps}',
     '      form={form}',
-    ...(submitApi === null
-      ? ['      onAutoSubmit={(values) => console.log(values)}']
-      : [
-          '      onAutoSubmit={(values) =>',
-          '        apiRequest({',
-          `          method: ${JSON.stringify(String(submitApi.method ?? 'POST'))},`,
-          `          path: ${JSON.stringify(String(submitApi.path ?? ''))},`,
-          '          body: values,',
-          ...(isPlainObject(submitApi.headers) ? [`          headers: ${JSON.stringify(submitApi.headers)},`] : []),
-          '        })}',
-        ]),
+    '      onAutoSubmit={onAutoSubmit}',
     '    >',
     `      <SchemaField schema={schema}${hasApi ? ' scope={{ $api: apiRequest }}' : ''} />`,
     '      <Submit>Submit</Submit>',

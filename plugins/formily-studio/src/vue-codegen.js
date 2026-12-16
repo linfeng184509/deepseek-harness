@@ -1,5 +1,5 @@
 import { isPlainObject, usedComponents } from './model.js'
-import { apiHelperLines, EFFECT_HOOK_LINES } from './codegen.js'
+import { apiHelperLines, apiWrapperLines, EFFECT_HOOK_LINES } from './codegen.js'
 
 const VUE_COMPONENT_BASES = {
   Input: 'Input',
@@ -112,6 +112,9 @@ export function toVueCode(model, options = {}) {
     || (Array.isArray(api.endpoints) && api.endpoints.length > 0)
     || JSON.stringify(codeSchema).includes('$api')
   const hasCustomComponents = options.customComponents === true
+  const hasStore = options.store === true
+  const hasEffects = effects !== '' || hasStore
+  const useSharedHttp = options.http === true
   const vueImports = ['createSchemaField']
   if (needsModelField) vueImports.push('connect', 'mapReadPretty')
   const localElImports = []
@@ -135,12 +138,14 @@ export function toVueCode(model, options = {}) {
     '',
     '<script setup lang="ts">',
     "import { createForm } from '@formily/core'",
-    ...(effects === '' ? [] : ["import * as FormilyCore from '@formily/core'"]),
+    ...(hasEffects ? ["import * as FormilyCore from '@formily/core'"] : []),
     `import { ${vueImports.join(', ')} } from '@formily/vue'`,
     ...(needsModelField || needsCard || needsText ? ["import { defineComponent, h } from 'vue'"] : []),
     `import { ${importList.join(', ')} } from '@formily/element-plus'`,
     ...(localElImports.length === 0 ? [] : [`import { ${localElImports.join(', ')} } from 'element-plus'`]),
     ...(hasCustomComponents ? ["import { customComponents } from '../components'"] : []),
+    ...(hasStore ? ["import { useAppStore } from '../stores/app'"] : []),
+    ...(hasApi && useSharedHttp ? ["import { apiRequest as httpRequest } from '../services/http'", "import type { ApiRequestOptions } from '../services/http'"] : []),
     '',
     ...(unsupported.length === 0 ? [] : [`// Register these components in src/components/index.ts: ${unsupported.join(', ')}`]),
     `const schema = ${JSON.stringify(codeSchema, null, 2)}`,
@@ -196,34 +201,63 @@ export function toVueCode(model, options = {}) {
       lines.push('')
     }
   }
-  if (hasApi) lines.push(...apiHelperLines(api))
+  if (hasApi) lines.push(...(useSharedHttp ? apiWrapperLines(api) : apiHelperLines(api)))
+  if (hasStore) lines.push('const store = useAppStore()', '')
   lines.push(
     'const form = createForm({',
     '  validateFirst: true,',
     ...(hasInitialValues ? [`  initialValues: ${JSON.stringify(initialValues, null, 2).replace(/\n/g, '\n  ')},`] : []),
-    ...(effects === '' ? [] : [
+    ...(hasEffects ? [
       '  effects(form) {',
       ...EFFECT_HOOK_LINES,
+      ...(hasStore ? [
+        '    onFormValuesChange((form) => {',
+        `      store.setFormValues(${JSON.stringify(String(model.id))}, { ...form.values })`,
+        '    })',
+      ] : []),
       ...effects.split('\n').map(line => `    ${line}`),
       '  },',
-    ]),
+    ] : []),
     '})',
     '',
     `const formProps = ${JSON.stringify(formProps, null, 2)}`,
     '',
     ...(hasApi ? ['const scope = { $api: apiRequest }', ''] : []),
-    'const onAutoSubmit = (values: any) => {',
-    ...(submitApi === null
-      ? ['  console.log(values)']
-      : [
-          '  return apiRequest({',
-          `    method: ${JSON.stringify(String(submitApi.method ?? 'POST'))},`,
-          `    path: ${JSON.stringify(String(submitApi.path ?? ''))},`,
-          '    body: values,',
-          ...(isPlainObject(submitApi.headers) ? [`    headers: ${JSON.stringify(submitApi.headers)},`] : []),
-          '  })',
-        ]),
-    '}',
+    ...(hasStore && submitApi !== null ? [
+      'const onAutoSubmit = async (values: any) => {',
+      `  store.setSubmitting(${JSON.stringify(String(model.id))}, true)`,
+      '  try {',
+      '    const result = await apiRequest({',
+      `      method: ${JSON.stringify(String(submitApi.method ?? 'POST'))},`,
+      `      path: ${JSON.stringify(String(submitApi.path ?? ''))},`,
+      '      body: values,',
+      ...(isPlainObject(submitApi.headers) ? [`      headers: ${JSON.stringify(submitApi.headers)},`] : []),
+      '    })',
+      `    store.setSubmission(${JSON.stringify(String(model.id))}, { ok: true, value: result })`,
+      '    return result',
+      '  } catch (error) {',
+      `    store.setSubmission(${JSON.stringify(String(model.id))}, { ok: false, error: error instanceof Error ? error.message : String(error) })`,
+      '    throw error',
+      '  } finally {',
+      `    store.setSubmitting(${JSON.stringify(String(model.id))}, false)`,
+      '  }',
+      '}',
+    ] : []),
+    ...(hasStore && submitApi === null ? [
+      'const onAutoSubmit = (values: any) => {',
+      `  store.setSubmission(${JSON.stringify(String(model.id))}, { ok: true, value: values })`,
+      '  console.log(values)',
+      '}',
+    ] : []),
+    ...(!hasStore && submitApi !== null ? [
+      'const onAutoSubmit = (values: any) => apiRequest({',
+      `  method: ${JSON.stringify(String(submitApi.method ?? 'POST'))},`,
+      `  path: ${JSON.stringify(String(submitApi.path ?? ''))},`,
+      '  body: values,',
+      ...(isPlainObject(submitApi.headers) ? [`  headers: ${JSON.stringify(submitApi.headers)},`] : []),
+      '})',
+    ] : []),
+    ...(!hasStore && submitApi === null ? ['const onAutoSubmit = (values: any) => console.log(values)'] : []),
     '',
     'const SchemaField = createSchemaField({',
     '  components: {',

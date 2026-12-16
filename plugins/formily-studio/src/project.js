@@ -15,6 +15,234 @@ const PROJECT_MANIFEST = '.formily-project.json'
 const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn'])
 const FRAMEWORKS = new Set(['react', 'vue'])
 
+const HTTP_SERVICE = `export type ApiRequestOptions = {
+  baseUrl?: string
+  method?: string
+  path?: string
+  params?: Record<string, string | number | boolean | null | undefined>
+  query?: Record<string, string | number | boolean | null | undefined>
+  headers?: Record<string, string>
+  body?: unknown
+}
+
+export const defaultApiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
+
+export async function apiRequest(options: ApiRequestOptions = {}) {
+  let path = typeof options.path === 'string' ? options.path : ''
+  for (const [key, value] of Object.entries(options.params || {})) {
+    if (value !== undefined && value !== null) path = path.split('{' + key + '}').join(encodeURIComponent(String(value)))
+  }
+  const url = new URL(path, options.baseUrl || defaultApiBaseUrl || window.location.origin)
+  for (const [key, value] of Object.entries(options.query || {})) {
+    if (value !== undefined && value !== null) url.searchParams.set(key, String(value))
+  }
+  const method = typeof options.method === 'string' ? options.method.toUpperCase() : 'GET'
+  const headers: Record<string, string> = { ...(options.headers || {}) }
+  const init: RequestInit = { method, headers }
+  if (options.body !== undefined) {
+    if (!Object.keys(headers).some(key => key.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json'
+    init.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body)
+  }
+  const response = await fetch(url, init)
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '')
+    throw new Error('API ' + response.status + (detail ? ': ' + detail.slice(0, 200) : ''))
+  }
+  const contentType = response.headers.get('content-type') || ''
+  return contentType.includes('application/json') ? response.json() : response.text()
+}
+`
+
+const WEBSOCKET_SERVICE = `export type WebSocketStatus = 'idle' | 'connecting' | 'open' | 'closed' | 'error'
+
+export type WebSocketClientOptions = {
+  url: string
+  protocols?: string | string[]
+  reconnect?: boolean
+  reconnectInterval?: number
+  maxReconnectAttempts?: number
+  heartbeatInterval?: number
+  heartbeatMessage?: string | (() => string | ArrayBuffer | Blob)
+  onMessage?: (message: unknown) => void
+  onStatusChange?: (status: WebSocketStatus) => void
+  onError?: (event: Event) => void
+}
+
+export class WebSocketClient {
+  private socket: WebSocket | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private reconnectAttempts = 0
+  private manuallyClosed = false
+  private currentStatus: WebSocketStatus = 'idle'
+  private readonly options: WebSocketClientOptions
+
+  constructor(options: WebSocketClientOptions) {
+    this.options = options
+  }
+
+  get status() {
+    return this.currentStatus
+  }
+
+  private setStatus(status: WebSocketStatus) {
+    this.currentStatus = status
+    this.options.onStatusChange?.(status)
+  }
+
+  connect() {
+    if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) return
+    this.manuallyClosed = false
+    this.setStatus('connecting')
+    const socket = new WebSocket(this.options.url, this.options.protocols)
+    this.socket = socket
+    socket.onopen = () => {
+      this.reconnectAttempts = 0
+      this.setStatus('open')
+      this.startHeartbeat()
+    }
+    socket.onmessage = event => {
+      let message: unknown = event.data
+      if (typeof event.data === 'string') {
+        try {
+          message = JSON.parse(event.data)
+        } catch (error) {
+          void error
+        }
+      }
+      this.options.onMessage?.(message)
+    }
+    socket.onerror = event => {
+      this.setStatus('error')
+      this.options.onError?.(event)
+    }
+    socket.onclose = () => {
+      this.stopHeartbeat()
+      this.socket = null
+      if (this.manuallyClosed || this.options.reconnect === false) {
+        this.setStatus('closed')
+        return
+      }
+      const maxAttempts = this.options.maxReconnectAttempts ?? 5
+      if (this.reconnectAttempts >= maxAttempts) {
+        this.setStatus('closed')
+        return
+      }
+      this.reconnectAttempts += 1
+      this.reconnectTimer = setTimeout(() => this.connect(), this.options.reconnectInterval ?? 2000)
+    }
+  }
+
+  disconnect() {
+    this.manuallyClosed = true
+    this.stopHeartbeat()
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+    this.socket?.close()
+    this.socket = null
+    this.setStatus('closed')
+  }
+
+  send(data: string | ArrayBuffer | Blob | ArrayBufferView) {
+    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+      this.socket.send(data)
+      return true
+    }
+    return false
+  }
+
+  private startHeartbeat() {
+    if (this.options.heartbeatInterval === undefined || this.options.heartbeatInterval <= 0) return
+    this.stopHeartbeat()
+    this.heartbeatTimer = setInterval(() => {
+      const message = typeof this.options.heartbeatMessage === 'function'
+        ? this.options.heartbeatMessage()
+        : this.options.heartbeatMessage ?? 'ping'
+      this.send(message)
+    }, this.options.heartbeatInterval)
+  }
+
+  private stopHeartbeat() {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+  }
+}
+
+export function createWebSocketClient(options: WebSocketClientOptions) {
+  return new WebSocketClient(options)
+}
+`
+
+const REACT_WEBSOCKET_HOOK = `import { useCallback, useEffect, useRef, useState } from 'react'
+import { WebSocketClient, type WebSocketClientOptions, type WebSocketStatus } from '../services/websocket'
+
+export function useWebSocket(options: WebSocketClientOptions) {
+  const clientRef = useRef<WebSocketClient | null>(null)
+  const [status, setStatus] = useState<WebSocketStatus>('idle')
+  const [lastMessage, setLastMessage] = useState<unknown>(null)
+
+  useEffect(() => {
+    const client = new WebSocketClient({
+      ...options,
+      onStatusChange: next => {
+        setStatus(next)
+        options.onStatusChange?.(next)
+      },
+      onMessage: message => {
+        setLastMessage(message)
+        options.onMessage?.(message)
+      },
+    })
+    clientRef.current = client
+    client.connect()
+    return () => {
+      client.disconnect()
+      clientRef.current = null
+    }
+  }, [options.url])
+
+  const send = useCallback((data: string | ArrayBuffer | Blob | ArrayBufferView) => {
+    return clientRef.current?.send(data) ?? false
+  }, [])
+  const connect = useCallback(() => clientRef.current?.connect(), [])
+  const disconnect = useCallback(() => clientRef.current?.disconnect(), [])
+  return { status, lastMessage, send, connect, disconnect }
+}
+`
+
+const VUE_WEBSOCKET_COMPOSABLE = `import { onScopeDispose, ref } from 'vue'
+import { WebSocketClient, type WebSocketClientOptions, type WebSocketStatus } from '../services/websocket'
+
+export function useWebSocket(options: WebSocketClientOptions) {
+  const status = ref<WebSocketStatus>('idle')
+  const lastMessage = ref<unknown>(null)
+  const client = new WebSocketClient({
+    ...options,
+    onStatusChange: next => {
+      status.value = next
+      options.onStatusChange?.(next)
+    },
+    onMessage: message => {
+      lastMessage.value = message
+      options.onMessage?.(message)
+    },
+  })
+  client.connect()
+  onScopeDispose(() => client.disconnect())
+  return {
+    status,
+    lastMessage,
+    send: (data: string | ArrayBuffer | Blob | ArrayBufferView) => client.send(data),
+    connect: () => client.connect(),
+    disconnect: () => client.disconnect(),
+  }
+}
+`
+
 function packageName(value) {
   const name = String(value ?? '')
     .toLowerCase()
@@ -59,6 +287,7 @@ function reactTemplateFiles(name) {
         'react-dom': '18.3.1',
         'react-is': '18.3.1',
         'react-router-dom': '6.28.0',
+        zustand: '5.1.0',
       },
       devDependencies: {
         '@types/react': '18.3.12',
@@ -134,6 +363,8 @@ dist
 *.local
 .DS_Store
 `,
+    '.env.example': `VITE_API_BASE_URL=http://localhost:3000
+`,
     'src/vite-env.d.ts': `/// <reference types="vite/client" />
 `,
     'src/index.css': `body {
@@ -160,6 +391,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { forms } from './forms/registry'
 import FormPage from './pages/FormPage'
+import NotFoundPage from './pages/NotFoundPage'
 
 const { Header, Sider, Content } = Layout
 
@@ -189,6 +421,7 @@ export default function App() {
               <Route path="/" element={<Navigate to={forms[0] ? \`/forms/\${forms[0].id}\` : '/empty'} replace />} />
               <Route path="/forms/:id" element={<FormPage />} />
               <Route path="/empty" element={<div>No forms yet. Add a form from the Formily studio plugin.</div>} />
+              <Route path="*" element={<NotFoundPage />} />
             </Routes>
           </div>
         </Content>
@@ -197,12 +430,21 @@ export default function App() {
   )
 }
 `,
-    'src/pages/FormPage.tsx': `import { useParams } from 'react-router-dom'
+    'src/pages/NotFoundPage.tsx': `export default function NotFoundPage() {
+  return <div>Page not found.</div>
+}
+`,
+    'src/pages/FormPage.tsx': `import { useEffect } from 'react'
+import { useParams } from 'react-router-dom'
+import { useAppStore } from '../store/app'
 import { forms } from '../forms/registry'
 
 export default function FormPage() {
   const { id } = useParams()
   const form = forms.find(item => item.id === id)
+  useEffect(() => {
+    if (form) useAppStore.getState().setActiveForm(form.id)
+  }, [form?.id])
   if (!form) return <div>Form not found.</div>
   const Component = form.component
   return (
@@ -228,6 +470,49 @@ export const forms: FormEntry[] = []
 export const customComponents: Record<string, ComponentType> = {}
 `,
     'src/components/manifest.json': `${JSON.stringify({ components: [] }, null, 2)}\n`,
+    'src/services/http.ts': HTTP_SERVICE,
+    'src/services/websocket.ts': WEBSOCKET_SERVICE,
+    'src/hooks/useWebSocket.ts': REACT_WEBSOCKET_HOOK,
+    'src/store/app.ts': `import { create } from 'zustand'
+
+export type FormSubmission = {
+  ok: boolean
+  value?: unknown
+  error?: string
+}
+
+type AppState = {
+  activeFormId: string
+  formValues: Record<string, unknown>
+  formSubmitting: Record<string, boolean>
+  lastSubmission: Record<string, FormSubmission | undefined>
+  setActiveForm: (formId: string) => void
+  setFormValues: (formId: string, values: Record<string, unknown>) => void
+  setSubmitting: (formId: string, submitting: boolean) => void
+  setSubmission: (formId: string, submission: FormSubmission) => void
+  resetForm: (formId: string) => void
+}
+
+export const useAppStore = create<AppState>((set) => ({
+  activeFormId: '',
+  formValues: {},
+  formSubmitting: {},
+  lastSubmission: {},
+  setActiveForm: formId => set({ activeFormId: formId }),
+  setFormValues: (formId, values) => set(state => ({ formValues: { ...state.formValues, [formId]: values } })),
+  setSubmitting: (formId, submitting) => set(state => ({ formSubmitting: { ...state.formSubmitting, [formId]: submitting } })),
+  setSubmission: (formId, submission) => set(state => ({ lastSubmission: { ...state.lastSubmission, [formId]: submission } })),
+  resetForm: formId => set(state => {
+    const formValues = { ...state.formValues }
+    const formSubmitting = { ...state.formSubmitting }
+    const lastSubmission = { ...state.lastSubmission }
+    delete formValues[formId]
+    delete formSubmitting[formId]
+    delete lastSubmission[formId]
+    return { formValues, formSubmitting, lastSubmission }
+  }),
+}))
+`,
     'README.md': `# ${name}
 
 Formily frontend project generated by Formily studio.
@@ -241,6 +526,12 @@ npm run build
 \`\`\`
 
 Forms live in \`src/forms\` and are registered in \`src/forms/registry.ts\`. Third-party components can be registered in \`src/components/index.ts\`; generated forms spread that map into \`createSchemaField\`.
+
+State management uses Zustand in \`src/store/app.ts\`. Generated forms sync their values by form id and record submission state.
+
+Routing uses \`react-router-dom\`. Network requests use \`src/services/http.ts\` (\`apiRequest\`). WebSocket support is in \`src/services/websocket.ts\` and \`src/hooks/useWebSocket.ts\`.
+
+Copy \`.env.example\` to \`.env\` and set \`VITE_API_BASE_URL\` to change the default API base URL.
 `,
   }
 }
@@ -258,10 +549,12 @@ function vueTemplateFiles(name) {
         preview: 'vite preview',
       },
       dependencies: {
+        '@vue/devtools-api': '8.2.1',
         '@formily/core': '2.3.7',
         '@formily/element-plus': '1.1.0',
         '@formily/vue': '2.3.7',
         'element-plus': '2.14.9',
+        pinia: '4.1.0',
         vue: '3.5.47',
         'vue-router': '4.5.1',
       },
@@ -318,6 +611,8 @@ dist
 *.local
 .DS_Store
 `,
+    '.env.example': `VITE_API_BASE_URL=http://localhost:3000
+`,
     'src/vite-env.d.ts': `/// <reference types="vite/client" />
 `,
     'src/style.css': `body {
@@ -326,6 +621,7 @@ dist
 }
 `,
     'src/main.ts': `import { createApp } from 'vue'
+import { createPinia } from 'pinia'
 import ElementPlus from 'element-plus'
 import 'element-plus/dist/index.css'
 import App from './App.vue'
@@ -333,7 +629,9 @@ import router from './router'
 import './style.css'
 
 const app = createApp(App)
+const pinia = createPinia()
 app.use(ElementPlus)
+app.use(pinia)
 app.use(router)
 app.mount('#app')
 `,
@@ -341,6 +639,7 @@ app.mount('#app')
 import { forms } from './forms/registry'
 import FormPage from './pages/FormPage.vue'
 import EmptyPage from './pages/EmptyPage.vue'
+import NotFoundPage from './pages/NotFoundPage.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -348,6 +647,7 @@ const router = createRouter({
     { path: '/', redirect: forms[0] ? '/forms/' + forms[0].id : '/empty' },
     { path: '/forms/:id', component: FormPage },
     { path: '/empty', component: EmptyPage },
+    { path: '/:pathMatch(.*)*', component: NotFoundPage },
   ],
 })
 
@@ -410,16 +710,25 @@ const active = computed(() => route.path)
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { useAppStore } from '../stores/app'
 import { forms } from '../forms/registry'
 
 const route = useRoute()
 const form = computed(() => forms.find(item => item.id === String(route.params.id)))
+const store = useAppStore()
+watch(() => form.value?.id, (id) => {
+  if (id) store.setActiveForm(id)
+}, { immediate: true })
 </script>
 `,
     'src/pages/EmptyPage.vue': `<template>
   <div>No forms yet. Add a form from the Formily studio plugin.</div>
+</template>
+`,
+    'src/pages/NotFoundPage.vue': `<template>
+  <div>Page not found.</div>
 </template>
 `,
     'src/forms/registry.ts': `import type { Component } from 'vue'
@@ -437,6 +746,45 @@ export const forms: FormEntry[] = []
 export const customComponents: Record<string, Component> = {}
 `,
     'src/components/manifest.json': `${JSON.stringify({ components: [] }, null, 2)}\n`,
+    'src/services/http.ts': HTTP_SERVICE,
+    'src/services/websocket.ts': WEBSOCKET_SERVICE,
+    'src/composables/useWebSocket.ts': VUE_WEBSOCKET_COMPOSABLE,
+    'src/stores/app.ts': `import { defineStore } from 'pinia'
+
+export type FormSubmission = {
+  ok: boolean
+  value?: unknown
+  error?: string
+}
+
+export const useAppStore = defineStore('app', {
+  state: () => ({
+    activeFormId: '',
+    formValues: {} as Record<string, unknown>,
+    formSubmitting: {} as Record<string, boolean>,
+    lastSubmission: {} as Record<string, FormSubmission | undefined>,
+  }),
+  actions: {
+    setActiveForm(formId: string) {
+      this.activeFormId = formId
+    },
+    setFormValues(formId: string, values: Record<string, unknown>) {
+      this.formValues = { ...this.formValues, [formId]: values }
+    },
+    setSubmitting(formId: string, submitting: boolean) {
+      this.formSubmitting = { ...this.formSubmitting, [formId]: submitting }
+    },
+    setSubmission(formId: string, submission: FormSubmission) {
+      this.lastSubmission = { ...this.lastSubmission, [formId]: submission }
+    },
+    resetForm(formId: string) {
+      delete this.formValues[formId]
+      delete this.formSubmitting[formId]
+      delete this.lastSubmission[formId]
+    },
+  },
+})
+`,
     'README.md': `# ${name}
 
 Formily Vue frontend project generated by Formily studio.
@@ -450,6 +798,12 @@ npm run build
 \`\`\`
 
 Forms live in \`src/forms\` and are registered in \`src/forms/registry.ts\`. Third-party components can be registered in \`src/components/index.ts\`; generated forms spread that map into \`createSchemaField\`.
+
+State management uses Pinia in \`src/stores/app.ts\`. Generated forms sync their values by form id and record submission state.
+
+Routing uses \`vue-router\`. Network requests use \`src/services/http.ts\` (\`apiRequest\`). WebSocket support is in \`src/services/websocket.ts\` and \`src/composables/useWebSocket.ts\`.
+
+Copy \`.env.example\` to \`.env\` and set \`VITE_API_BASE_URL\` to change the default API base URL.
 `,
   }
 }
@@ -489,8 +843,8 @@ function formExtension(framework) {
 
 function formCode(model, framework) {
   return framework === 'vue'
-    ? toVueCode(model, { customComponents: true })
-    : toReactCode(model, { customComponents: true })
+    ? toVueCode(model, { customComponents: true, store: true, http: true })
+    : toReactCode(model, { customComponents: true, store: true, http: true })
 }
 
 async function writeRegistry(projectDir, formDir, framework) {
@@ -685,6 +1039,10 @@ export async function projectStatus(projectDir, formDir) {
     `Project: ${projectDir}`,
     `Package: ${String(packageJson.name ?? '')}`,
     `Framework: ${framework}`,
+    `State management: ${framework === 'vue' ? 'Pinia' : 'Zustand'}`,
+    `Routing: ${framework === 'vue' ? 'vue-router' : 'react-router-dom'}`,
+    'Network: src/services/http.ts',
+    'WebSocket: src/services/websocket.ts',
     `Integrated forms (${integrated.length}): ${integrated.length === 0 ? 'none' : integrated.join(', ')}`,
     ...(missing.length > 0 ? [`Workspace forms not yet integrated: ${missing.join(', ')}`] : []),
     `Custom components: ${customComponents.length === 0 ? 'none' : customComponents.map(entry => entry.name).join(', ')}`,
