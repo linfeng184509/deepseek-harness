@@ -1,0 +1,594 @@
+/**
+ * Host half of the Formily studio bundle: the agent maintains Formily JSON
+ * Schema forms with `formily_edit` / `formily_inspect`, the workspace receives
+ * schema and React artifacts, and the read-only Web routes feed the Formily
+ * preview panel.
+ */
+
+import path from 'node:path'
+import { promises as fsp } from 'node:fs'
+import { applyOps, isFormId, isPlainObject, validateModel } from './src/model.js'
+import { formDirectory, formFiles, listForms, newForm, readArtifact, readForm, writeForm } from './src/files.js'
+import { toReactCode } from './src/codegen.js'
+
+export const name = 'formily-studio'
+
+export const inject = ['tools']
+
+const OPS = ['set-form', 'upsert-field', 'remove-field', 'set-schema', 'set-initial-values', 'set-form-props']
+
+const DESIGNER_ROOT = path.resolve(import.meta.dirname, 'designer')
+
+const GUIDANCE = `## Formily forms
+
+Use \`formily_edit\` to create or update one Formily JSON Schema form and \`formily_inspect\` to read it back. Each form is exported to the workspace as \`formily/<id>.json\`, \`formily/<id>.schema.json\`, and \`formily/<id>.tsx\`; the user designs, previews, edits the schema, and saves changes in the **Formily forms** tab of the right sidebar.
+
+### Model
+
+- One form document is one form. Use an ASCII slug id such as \`user-registration\`; never merge unrelated forms into one document.
+- The schema is a Formily JSON Schema object. The root must have \`type: "object"\` and \`properties\`. Each field records \`type\`, \`title\`, \`x-component\`, \`x-decorator\`, optional \`required\`, \`description\`, \`enum\`, \`format\`, \`x-component-props\`, \`x-validator\`, and \`default\`.
+- Supported field types: string, number, boolean, array, object, void. Use void for layout containers such as Card, Space, FormGrid, FormLayout, FormTab, and FormCollapse.
+- The **Formily forms** tab contains only the embedded element-formily-designer: drag-and-drop palette, canvas, outline tree, history, property settings, its own JSON Schema editor and preview view tools, and Element Plus components. The panel has no separate preview, Schema, React, or findings tabs. Its Save and Publish buttons write the edited schema and form props back to the workspace.
+- The generated React file maps the supported fields to \`@formily/antd\` components (InputNumber becomes NumberPicker); advanced designer components are preserved in the schema but need the Element Plus/Vue runtime.
+- Use the same component names as the designer palette. \`upsert-field\` accepts Input, Input.TextArea, Password, InputNumber, Rate, Slider, Select, TreeSelect, Cascader, Transfer, Radio, Radio.Group, Checkbox, Checkbox.Group, Switch, DatePicker, TimePicker, Upload, Text, Card, Space, FormGrid, FormLayout, FormTab, FormCollapse, ArrayCards, ArrayTable, and Form. Layout components use type void and nested fields use dotted names. Use \`set-schema\` when a form needs designer subcomponents such as FormGrid.GridColumn, FormTab.TabPane, FormCollapse.Item, ArrayTable.Column, or ArrayCards.Index/Addition/Remove.
+- Select, Radio.Group, and Checkbox.Group need \`enum\` options. Array fields rendered with Select use \`x-component-props.multiple\`. DatePicker and TimePicker render string fields.
+- Use \`upsert-field\` with a dotted name such as \`user.name\` for nested objects. Use \`set-schema\` only for advanced Formily features the field operations do not cover.
+
+### Operations
+
+- \`set-form {name, description?}\`
+- \`upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?}\`
+- \`remove-field {name}\`
+- \`set-schema {schema}\` (replaces the whole schema)
+- \`set-initial-values {values}\`
+- \`set-form-props {props}\` (form-level layout props such as labelCol, wrapperCol, layout)
+
+### Workflow
+
+1. Before creating a form, call \`formily_inspect\` without a form id to see existing forms. Update the matching one instead of duplicating it.
+2. Ask for the form's purpose, fields, labels, required fields, option lists, and validation rules. Do not invent business rules or options.
+3. Create the form with \`set-form\`, add fields with \`upsert-field\`, then call \`formily_inspect\` and fix \`error\` findings first.
+4. Use the right-side Formily forms tab to drag components and edit properties; use the designer's own view tools for preview and JSON Schema. The generated file is for a React handoff with \`@formily/antd\`; the designer uses Element Plus components.
+5. When the user changes a field, update the model immediately; do not keep a second description in chat.`
+
+function sessionCwd(ctx, exec) {
+  const workingDirectory = ctx.get('workingDirectory')
+  const session = exec?.agent?.session
+  if (workingDirectory !== undefined && session !== undefined) {
+    try {
+      const directory = workingDirectory.get(session)
+      if (typeof directory === 'string' && directory.length > 0) return directory
+    } catch (error) {
+      void error
+    }
+  }
+  return process.cwd()
+}
+
+function issueLines(issues, limit = 12) {
+  const order = { error: 0, warning: 1, info: 2 }
+  const sorted = [...issues].sort((a, b) => order[a.severity] - order[b.severity])
+  const shown = sorted.slice(0, limit).map(issue => `- [${issue.severity}] ${issue.message}`)
+  if (sorted.length > shown.length) shown.push(`- ... ${sorted.length - shown.length} more findings; run formily_inspect for the full list`)
+  return shown.join('\n')
+}
+
+function fieldLines(schema) {
+  const lines = []
+  const visit = (node, prefix) => {
+    if (!isPlainObject(node) || !isPlainObject(node.properties)) return
+    for (const [key, field] of Object.entries(node.properties)) {
+      if (!isPlainObject(field)) continue
+      const fieldPath = prefix === '' ? key : `${prefix}.${key}`
+      const component = typeof field['x-component'] === 'string' ? field['x-component'] : '-'
+      lines.push(`- ${fieldPath} [${String(field.type ?? '?')}/${component}] ${String(field.title ?? key)}${field.required === true ? ' *' : ''}`)
+      visit(field, fieldPath)
+    }
+  }
+  visit(schema, '')
+  return lines
+}
+
+function summaryText(model, report) {
+  return `${model.name} (${model.id}) | fields ${report.stats.fields} | components ${report.stats.components} | errors ${report.stats.errors} | warnings ${report.stats.warnings}`
+}
+
+function jsonResponse(res, value, status = 200) {
+  const body = JSON.stringify(value)
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body),
+  })
+  res.end(body)
+}
+
+function readJsonBody(req, limit = 4 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    let settled = false
+    const fail = error => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
+    req.on('data', chunk => {
+      if (settled) return
+      size += chunk.length
+      if (size > limit) {
+        fail(new Error('request body is too large'))
+        req.resume()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (settled) return
+      settled = true
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch (error) {
+        reject(new Error('request body must be JSON'))
+      }
+    })
+    req.on('error', fail)
+  })
+}
+
+function contentType(file) {
+  switch (path.extname(file).toLowerCase()) {
+    case '.js':
+    case '.mjs':
+      return 'text/javascript; charset=utf-8'
+    case '.css':
+      return 'text/css; charset=utf-8'
+    case '.json':
+      return 'application/json; charset=utf-8'
+    case '.svg':
+      return 'image/svg+xml'
+    case '.ttf':
+      return 'font/ttf'
+    case '.woff2':
+      return 'font/woff2'
+    case '.png':
+      return 'image/png'
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg'
+    default:
+      return 'application/octet-stream'
+  }
+}
+
+function textResponse(res, value, contentType, filename) {
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Cache-Control': 'no-store',
+    'Content-Disposition': `attachment; filename="${filename.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    'Content-Length': Buffer.byteLength(value),
+  })
+  res.end(value)
+}
+
+async function readState(store, dir, requestedId) {
+  if (dir === undefined) return { forms: [], active: null, directory: '' }
+  if (store.latest?.dir !== dir) store.latest = { dir, id: undefined }
+  const models = await listForms(dir)
+  if (models.length === 0) {
+    store.latest = { dir, id: undefined }
+    return { forms: [], active: null, directory: dir }
+  }
+  const known = id => models.some(item => item.id === id)
+  const activeId = (requestedId !== undefined && known(requestedId) ? requestedId : undefined)
+    ?? (store.latest?.id !== undefined && known(store.latest.id) ? store.latest.id : undefined)
+    ?? models[0].id
+  const model = models.find(item => item.id === activeId)
+  if (model === undefined) {
+    store.latest = { dir, id: undefined }
+    return { forms: [], active: null, directory: dir }
+  }
+  store.latest = { dir, id: activeId }
+  const report = validateModel(model)
+  return {
+    forms: models.map(item => {
+      const itemReport = validateModel(item)
+      return {
+        id: item.id,
+        name: item.name,
+        updatedAt: item.updatedAt,
+        fields: itemReport.stats.fields,
+        errors: itemReport.stats.errors,
+      }
+    }),
+    active: {
+      ...model,
+      issues: report.issues,
+      stats: report.stats,
+      valid: report.valid,
+      code: toReactCode(model),
+      files: formFiles(dir, model.id),
+    },
+    directory: dir,
+  }
+}
+
+function registerStateRoute(webCtx, store, resolveDir) {
+  return webCtx.effect(() => webCtx.webServer.register({
+    kind: 'exact',
+    path: '/formily-studio/state',
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      if (res.writableEnded) return
+      try {
+        const url = new URL(req.url ?? '/', 'http://localhost')
+        const requestedId = url.searchParams.get('id') ?? undefined
+        const requestedCwd = url.searchParams.get('cwd') ?? undefined
+        const dir = requestedCwd !== undefined && requestedCwd !== ''
+          ? resolveDir(requestedCwd)
+          : (store.latest?.dir ?? resolveDir(undefined))
+        jsonResponse(res, await readState(store, dir, requestedId))
+      } catch (error) {
+        const body = JSON.stringify({ error: error instanceof Error ? error.message : 'state unavailable' })
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.end(body)
+      }
+    },
+  }), 'formily-studio: state route')
+}
+
+function registerFileRoute(webCtx, store, resolveDir) {
+  return webCtx.effect(() => webCtx.webServer.register({
+    kind: 'exact',
+    path: '/formily-studio/file',
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const requestedCwd = url.searchParams.get('cwd') ?? undefined
+      let dir
+      try {
+        dir = requestedCwd !== undefined && requestedCwd !== ''
+          ? resolveDir(requestedCwd)
+          : (store.latest?.dir ?? resolveDir(undefined))
+      } catch (error) {
+        void error
+        res.writeHead(400).end()
+        return
+      }
+      if (res.writableEnded || dir === undefined) {
+        if (!res.writableEnded) res.writeHead(404).end()
+        return
+      }
+      const id = url.searchParams.get('id') ?? store.latest?.id ?? ''
+      const format = url.searchParams.get('format') ?? 'json'
+      if (!isFormId(id)) {
+        res.writeHead(400).end()
+        return
+      }
+      const types = {
+        json: ['application/json; charset=utf-8', `${id}.json`],
+        schema: ['application/json; charset=utf-8', `${id}.schema.json`],
+        tsx: ['text/plain; charset=utf-8', `${id}.tsx`],
+      }
+      const entry = types[format]
+      if (entry === undefined) {
+        res.writeHead(400).end()
+        return
+      }
+      try {
+        textResponse(res, await readArtifact(dir, id, format), entry[0], entry[1])
+      } catch (error) {
+        void error
+        res.writeHead(404).end()
+      }
+    },
+  }), 'formily-studio: file route')
+}
+
+function registerDesignerAssetsRoute(webCtx) {
+  return webCtx.effect(() => webCtx.webServer.register({
+    kind: 'prefix',
+    path: '/formily-studio/designer',
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { Allow: 'GET, HEAD' }).end()
+        return
+      }
+      let relative
+      try {
+        const url = new URL(req.url ?? '/', 'http://localhost')
+        relative = decodeURIComponent(url.pathname.slice('/formily-studio/designer/'.length))
+      } catch (error) {
+        void error
+        res.writeHead(400).end()
+        return
+      }
+      if (relative === '' || relative.includes('\0') || relative.includes('..')) {
+        res.writeHead(400).end()
+        return
+      }
+      const file = path.resolve(DESIGNER_ROOT, relative)
+      if (!file.startsWith(DESIGNER_ROOT + path.sep)) {
+        res.writeHead(400).end()
+        return
+      }
+      try {
+        const stat = await fsp.stat(file)
+        if (!stat.isFile()) throw new Error('not a file')
+        const body = await fsp.readFile(file)
+        res.writeHead(200, {
+          'Content-Type': contentType(file),
+          'Content-Length': body.length,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        })
+        res.end(req.method === 'HEAD' ? undefined : body)
+      } catch (error) {
+        void error
+        res.writeHead(404).end()
+      }
+    },
+  }), 'formily-studio: designer assets')
+}
+
+function registerSaveRoute(webCtx, store, resolveDir) {
+  return webCtx.effect(() => webCtx.webServer.register({
+    kind: 'exact',
+    path: '/formily-studio/save',
+    handler: async (req, res) => {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { Allow: 'POST' }).end()
+        return
+      }
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (error) {
+        jsonResponse(res, { error: error instanceof Error ? error.message : 'invalid request body' }, 400)
+        return
+      }
+      const id = typeof body?.id === 'string' ? body.id.trim() : ''
+      if (!isFormId(id)) {
+        jsonResponse(res, { error: 'id must be an ASCII slug' }, 400)
+        return
+      }
+      if (!isPlainObject(body.schema) || body.schema.type !== 'object' || !isPlainObject(body.schema.properties)) {
+        jsonResponse(res, { error: 'schema must be an object with type "object" and a properties object' }, 400)
+        return
+      }
+      if (body.formProps !== undefined && !isPlainObject(body.formProps)) {
+        jsonResponse(res, { error: 'formProps must be an object' }, 400)
+        return
+      }
+      try {
+        const requestedCwd = new URL(req.url ?? '/', 'http://localhost').searchParams.get('cwd') ?? undefined
+        const dir = requestedCwd !== undefined && requestedCwd !== ''
+          ? resolveDir(requestedCwd)
+          : (store.latest?.dir ?? resolveDir(undefined))
+        if (dir === undefined) {
+          jsonResponse(res, { error: 'no workspace directory is available' }, 404)
+          return
+        }
+        const existing = await readForm(dir, id)
+        if (existing === undefined) {
+          jsonResponse(res, { error: `form ${id} does not exist` }, 404)
+          return
+        }
+        const next = {
+          ...existing,
+          schema: JSON.parse(JSON.stringify(body.schema)),
+          formProps: body.formProps === undefined ? (existing.formProps ?? {}) : JSON.parse(JSON.stringify(body.formProps)),
+          updatedAt: new Date().toISOString(),
+        }
+        const report = validateModel(next)
+        const files = await writeForm(dir, next)
+        store.latest = { dir, id }
+        jsonResponse(res, {
+          ok: true,
+          id,
+          valid: report.valid,
+          issues: report.issues,
+          stats: report.stats,
+          files,
+          updatedAt: next.updatedAt,
+        })
+      } catch (error) {
+        jsonResponse(res, { error: error instanceof Error ? error.message : 'save failed' }, 500)
+      }
+    },
+  }), 'formily-studio: save route')
+}
+
+async function editForm(ctx, cwd, settings, formId, ops, store) {
+  const dir = formDirectory(cwd, settings.directory)
+  const existing = await readForm(dir, formId)
+  const model = existing ?? newForm(formId)
+  const next = applyOps(model, ops)
+  const report = validateModel(next)
+  const files = await writeForm(dir, next)
+  store.latest = { dir, id: formId }
+  return {
+    form: formId,
+    name: next.name,
+    valid: report.valid,
+    stats: report.stats,
+    issues: report.issues,
+    files,
+  }
+}
+
+/**
+ * Mount the Formily tools and, when the deployment serves a Web GUI, the
+ * read-only state and download routes the panel uses.
+ * @param ctx - host plugin context.
+ * @param config - `{ directory?: string }`, relative to the Session working directory.
+ */
+export function apply(ctx, config) {
+  const settings = { directory: typeof config?.directory === 'string' && config.directory.trim() !== '' ? config.directory.trim() : 'formily' }
+  if (settings.directory.includes('..') || settings.directory.startsWith('/') || /^[A-Za-z]:/.test(settings.directory)) {
+    throw new Error(`formily-studio config.directory must be a relative directory inside the workspace: ${settings.directory}`)
+  }
+  const store = { latest: undefined }
+  // Resolve lazily: the working-directory and workspace services may activate after this plugin.
+  const resolveDir = requestedCwd => {
+    const workingDirectory = ctx.get('workingDirectory')
+    const defaultDirectory = workingDirectory === undefined ? undefined : path.resolve(workingDirectory.defaultDirectory)
+    if (requestedCwd === undefined || requestedCwd === '') {
+      return defaultDirectory === undefined ? undefined : formDirectory(defaultDirectory, settings.directory)
+    }
+    const requested = path.resolve(requestedCwd)
+    if (defaultDirectory !== undefined && requested === defaultDirectory) {
+      return formDirectory(requested, settings.directory)
+    }
+    const registry = ctx.get('workspaceRegistry')
+    let registered = false
+    if (registry !== undefined) {
+      try {
+        registered = registry.list().some(workspace => typeof workspace.path === 'string' && path.resolve(workspace.path) === requested)
+      } catch (error) {
+        void error
+      }
+    }
+    if (!registered) throw new Error(`cwd is not a registered workspace: ${requestedCwd}`)
+    return formDirectory(requested, settings.directory)
+  }
+  ctx.effect(() => () => {
+    store.latest = undefined
+  }, 'formily-studio: store')
+
+  const editTool = {
+    name: 'formily_edit',
+    description: [
+      'Create or update one Formily JSON Schema form that is exported as a schema and React component.',
+      'Pass `form` (ASCII slug) plus `ops`. Supported ops:',
+      'set-form {name, description?};',
+      'upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?}; component names match the designer palette; layout containers use type void and nested fields use dotted names;',
+      'remove-field {name};',
+      'set-schema {schema};',
+      'set-initial-values {values};',
+      'set-form-props {props}.',
+      'Existing fields are preserved when omitted. Dotted names create nested objects. The call returns findings and the written files.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['form', 'ops'],
+      properties: {
+        form: { type: 'string', description: 'Form id, e.g. user-registration.' },
+        ops: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'object',
+            additionalProperties: true,
+            required: ['op'],
+            properties: { op: { type: 'string', enum: OPS } },
+          },
+          description: 'Operations applied in order.',
+        },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          form: { type: 'string' },
+          name: { type: 'string' },
+          valid: { type: 'boolean' },
+          stats: { type: 'object', additionalProperties: true },
+          issues: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          files: { type: 'object', additionalProperties: true },
+        },
+      },
+      render: (args, value) => {
+        const report = value
+        const lines = [`${report.name ?? report.form} | ${report.valid ? 'valid' : 'needs fixes'} | fields ${report.stats?.fields ?? 0} | errors ${report.stats?.errors ?? 0} | warnings ${report.stats?.warnings ?? 0}`]
+        lines.push(`Files: ${Object.values(report.files ?? {}).join(' | ')}`)
+        if ((report.issues ?? []).length > 0) lines.push('Findings:', issueLines(report.issues, 12))
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    presentCall: args => ({ card: 'generic', title: `Formily | ${String(args?.form ?? 'form')}`, kind: 'edit' }),
+    guidance: { section: 'formily-forms', order: 'TOOLS_SDK', text: GUIDANCE },
+    async execute(args, exec) {
+      const formId = String(args?.form ?? '').trim()
+      if (!isFormId(formId)) throw new Error('form must be an ASCII slug matching [A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+      try {
+        return await editForm(ctx, sessionCwd(ctx, exec), settings, formId, args.ops, store)
+      } catch (error) {
+        throw new Error(error instanceof Error ? error.message : String(error))
+      }
+    },
+  }
+
+  const inspectTool = {
+    name: 'formily_inspect',
+    description: [
+      'Read one Formily form: a summary with fields and findings, the schema, the generated React code, or the raw model.',
+      'Without `form`, lists the forms in the workspace `formily/` directory.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        form: { type: 'string', description: 'Form id; omit to list forms.' },
+        detail: { type: 'string', enum: ['summary', 'schema', 'code', 'model'], description: 'summary (default), schema, code, or model.' },
+      },
+    },
+    output: {
+      schema: { type: 'object', properties: { text: { type: 'string' } } },
+      render: (args, value) => [{ type: 'text', text: value.text ?? '' }],
+    },
+    presentCall: args => ({ card: 'generic', title: `Formily inspect${args?.form ? ` | ${String(args.form)}` : ''}`, kind: 'read' }),
+    async execute(args, exec) {
+      const cwd = sessionCwd(ctx, exec)
+      const dir = formDirectory(cwd, settings.directory)
+      const formId = typeof args?.form === 'string' ? args.form.trim() : ''
+      if (formId === '') {
+        const forms = await listForms(dir)
+        const text = forms.length === 0
+          ? `No Formily forms in ${dir}. Start one with formily_edit.`
+          : [`Formily forms in ${dir}:`, ...forms.map(item => {
+            const report = validateModel(item)
+            return `- ${item.id}: ${item.name} (${report.stats.fields} fields, ${report.stats.errors} errors, updated ${String(item.updatedAt ?? '')})`
+          })].join('\n')
+        return { text }
+      }
+      if (!isFormId(formId)) throw new Error('form must be an ASCII slug')
+      const model = await readForm(dir, formId)
+      if (model === undefined) throw new Error(`form ${formId} does not exist in ${dir}; create it with formily_edit`)
+      if (args?.detail === 'model') return { text: JSON.stringify(model, null, 2) }
+      if (args?.detail === 'schema') return { text: JSON.stringify(model.schema, null, 2) }
+      if (args?.detail === 'code') return { text: toReactCode(model) }
+      const report = validateModel(model)
+      const lines = [summaryText(model, report), `Files: ${Object.values(formFiles(dir, formId)).join(' | ')}`]
+      if (model.description) lines.push(`Description: ${model.description}`)
+      if (isPlainObject(model.formProps) && Object.keys(model.formProps).length > 0) {
+        lines.push(`Form props: ${JSON.stringify(model.formProps)}`)
+      }
+      lines.push('')
+      lines.push('Fields:')
+      const fields = fieldLines(model.schema)
+      lines.push(fields.length > 0 ? fields.join('\n') : '- none')
+      lines.push('')
+      lines.push('Findings:')
+      lines.push(issueLines(report.issues, 20))
+      return { text: lines.join('\n') }
+    },
+  }
+
+  const disposeEdit = ctx.tools.register(editTool)
+  const disposeInspect = ctx.tools.register(inspectTool)
+  ctx.effect(() => () => {
+    disposeEdit()
+    disposeInspect()
+  }, 'formily-studio: tools')
+
+  ctx.inject(['webServer'], webCtx => {
+    registerStateRoute(webCtx, store, resolveDir)
+    registerFileRoute(webCtx, store, resolveDir)
+    registerDesignerAssetsRoute(webCtx)
+    registerSaveRoute(webCtx, store, resolveDir)
+  })
+}

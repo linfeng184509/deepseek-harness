@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Formily studio",
+    "description": "Design Formily JSON Schema forms in a full drag-and-drop designer embedded in a tab of the DSH right sidebar, with a component palette, canvas, outline tree, history, property settings, JSON schema editor, preview, and Element Plus components. The agent can also update fields, validation, options, nested objects, form props, and initial values through formily_edit and formily_inspect. Each form is stored as formily/<id>.json, formily/<id>.schema.json, and formily/<id>.tsx; Save and Publish write the designer's schema back to the workspace. The tab also shows the original Element Plus preview, the raw schema, findings, generated @formily/antd code, and downloads."
+  }
+}

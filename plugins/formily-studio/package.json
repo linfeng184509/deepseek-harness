@@ -1,0 +1,45 @@
+{
+  "name": "@local/formily-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Design Formily JSON Schema forms in a full drag-and-drop designer, preview them in DSH, and export schema and React code for frontend development.",
+  "engines": {
+    "dsh": ">=0.3.0-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "scripts",
+    "designer",
+    "THIRD_PARTY_NOTICES.md",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "test": "node tests/host-smoke.mjs && node tests/client-smoke.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

@@ -1,0 +1,3 @@
+- insert:
+    - id: formily-studio
+      name: '@local/formily-studio'

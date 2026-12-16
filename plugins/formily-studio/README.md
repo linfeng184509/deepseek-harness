@@ -1,0 +1,104 @@
+# Formily 表单插件
+
+在 DSH 里设计、预览和维护 [Formily](https://formilyjs.org/) 表单。插件在右侧栏的 **Formily 表单** 标签中内嵌了完整的 [element-formily-designer](https://github.com/linfeng184509/element-formily-designer)，同时保留面向对话的 Formily 工具和 React 代码导出。
+
+一个表单对应一份文档，每个表单会在工作区 `formily/` 目录下生成：
+
+- `<id>.json`：插件继续维护的完整表单文档（Schema、表单属性、初始值）。
+- `<id>.schema.json`：纯 Formily JSON Schema，可直接交给 `SchemaField`。
+- `<id>.tsx`：使用 `@formily/core`、`@formily/react`、`@formily/antd` 的 React 组件。
+
+## 完整设计器
+
+右侧的 **Formily 表单** 标签直接嵌入 element-formily-designer，包含参考项目的完整交互：
+
+- 组件面板：输入控件、布局组件、自增组件、展示组件。
+- 拖拽画布：从组件面板拖入画布，选择、移动、嵌套、复制、删除、调整布局。
+- 大纲树：查看和定位表单节点。
+- 历史记录：撤销、重做。
+- 属性配置：字段属性、组件属性、样式、校验、显隐、表单布局等。
+- JSON Schema 编辑器：使用 Monaco Editor 直接编辑 Formily Schema。
+- 预览：使用 Element Plus 运行时预览设计结果。
+- 组件集合：Input、Input.TextArea、Password、InputNumber、Rate、Slider、Select、TreeSelect、Cascader、Transfer、Checkbox、Radio、DatePicker、TimePicker、Upload、Switch、ObjectContainer、Card、Space、FormGrid、FormLayout、FormTab、FormCollapse、ArrayCards、ArrayTable、Text、Form。
+
+顶部工具栏提供：
+
+- 表单切换：工作区存在多个表单时选择当前表单。
+- 语言切换：简体中文 / English。
+- **保存**、**发布**：把当前设计器的 Schema 与表单属性写回工作区文件。
+- **从工作区重新加载**：重新读取当前表单，丢弃设计器里的未保存修改。
+- 保存状态：保存中、已保存到工作区、保存失败。
+
+设计器使用工作区中的当前表单初始化；切换表单会加载对应 Schema。设计器内部使用 `localStorage` 的 `formily-schema` 作为草稿缓存，工作区持久化以面板的保存/发布结果为准。
+
+## 对话工具
+
+- `formily_edit`：创建或更新一个表单。支持：
+  - `set-form {name, description?}`
+  - `upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?}`
+  - `remove-field {name}`
+  - `set-schema {schema}`（替换完整 Schema）
+  - `set-initial-values {values}`
+  - `set-form-props {props}`（表单级布局属性，如 labelCol、wrapperCol、layout）
+- `formily_inspect`：列出表单，或读取摘要、字段列表、检查项、Schema、生成代码和原始模型。
+
+嵌套字段用点号路径维护，例如：
+
+```json
+{ "op": "upsert-field", "name": "profile.bio", "title": "Bio", "component": "Input.TextArea" }
+```
+
+模型使用工具修改表单后，设计器会自动同步：如果设计器没有未保存修改，会直接加载新 Schema；如果设计器有未保存修改，会提示“工作区已更新”，点击 **从工作区重新加载** 后再应用。工具字段类型和组件名与设计器保持一致；布局容器使用 `type: "void"`，复杂子组件（如 `FormGrid.GridColumn`、`FormTab.TabPane`、`ArrayTable.Column`）通过 `set-schema` 维护。
+
+## 面板内容
+
+面板只包含设计器，不提供独立的预览、Schema、React 或检查项标签。预览和 JSON Schema 编辑使用设计器自带的视图工具。模型 JSON、Schema JSON 和 React TSX 仍会生成到工作区 `formily/` 目录，可从文件面板访问。
+
+## 字段与组件
+
+字段类型：`string`、`number`、`boolean`、`array`、`object`。
+
+工具字段支持：`Input`、`Input.TextArea`、`Password`、`InputNumber`、`Select`、`Radio.Group`、`Checkbox`、`Checkbox.Group`、`Switch`、`DatePicker`、`TimePicker`。设计器还支持 `Rate`、`Slider`、`TreeSelect`、`Cascader`、`Transfer`、`Upload`、`ObjectContainer`、`Card`、`Space`、`FormGrid`、`FormLayout`、`FormTab`、`FormCollapse`、`ArrayCards`、`ArrayTable`、`Text`、`Form`。设计器预览使用 Element Plus 组件；生成的 React 代码把 `InputNumber` 映射为 `@formily/antd` 的 `NumberPicker`。
+
+`Select`、`Radio.Group`、`Checkbox.Group` 需要 `enum` 选项；工具会把字符串或数字选项规范化为 `{ label, value }`。复杂场景（自定义校验、布局、动态显隐、数组表格等）可以直接在设计器里操作，或用 `set-schema` 替换完整 Schema。
+
+## 使用
+
+1. 在对话中描述表单，例如：“帮我做一个用户注册表单：姓名、邮箱、角色（管理员/成员）、订阅通知。”
+2. 模型调用 `formily_edit` 创建文档和字段，再调用 `formily_inspect` 检查。
+3. 打开右侧栏，在引导页点击 **Formily 表单**，直接在设计器中拖拽组件、调整属性、编辑 Schema 和预览。
+4. 点击面板的 **保存** 或 **发布** 写回工作区；也可以让模型继续用 `formily_edit` 修改。
+5. 把 `<id>.schema.json` 或 `<id>.tsx` 放进前端项目。生成的 React 代码默认使用 `@formily/antd`。
+
+## 实现说明
+
+- Host 侧工具与路由在 `index.js`，模型操作在 `src/model.js`，代码生成在 `src/codegen.js`，文件读写在 `src/files.js`。
+- Client 侧源码在 `src/client.jsx`，用 `scripts/build-client.mjs` 打包为根目录 `client.js`。
+- 右侧入口：优先通过 `dsh-better-sidebar` 的 `ctx.betterSidebar.registerTab` 注册到可见右侧栏；未安装该插件时，回退到 DSH 原生右侧栏标签和引导页。
+- 设计器构建产物在 `designer/`，由 `scripts/prepare-designer-assets.mjs` 从 element-formily-designer 的 `docs/` 构建产物复制并改写挂载点、引擎导出、保存钩子和 Monaco/worker 路径。
+- 设计器的 Monaco Editor、worker 和 JSON 格式化器全部由插件本地提供，不依赖外部 CDN。
+- 设计器使用原项目的 Element Plus 主题；容器只做绝对定位填充，不会覆盖整个 DSH 页面。
+- 设计器作为页面单例复用：客户端热重载时复用已挂载的容器和引擎，不会因为模块缓存而丢失 `window.__FORMILY_DESIGNER__`。
+- 设计器与模型工具共享同一份工作区 Schema；工具更新后设计器按“无未保存修改则自动加载，有修改则提示重新加载”的规则同步。
+- 工作区目录可用插件配置 `directory` 修改，默认是 `formily`。
+- 保存路由要求当前 Web 会话已认证；静态设计器资源为匿名只读。
+
+## 开发
+
+```sh
+cd plugins/formily-studio
+npm install
+npm run build:client
+node scripts/prepare-designer-assets.mjs <path-to-element-formily-designer>
+npm test
+```
+
+`npm test` 覆盖工具操作、文件导出、保存路由、设计器静态路由和客户端模块注册。设计器的完整交互和预览在浏览器中验证。
+
+## 限制
+
+- 设计器来自 element-formily-designer 的 MIT 构建产物。参考仓库的 `actions-widget` 在构建时被当作自定义元素，未渲染保存/发布/语言控件；本插件在面板工具栏提供了等价控件，并直接写回工作区。
+- 设计器构建产物约 16 MB（含 Monaco、Element Plus、Vue 等），首次打开设计器时加载。
+- 设计器预览使用原项目的 Element Plus 组件与主题；生成 React 代码时使用 `@formily/antd`，只覆盖基础组件，高级 Element Plus 组件保留在 Schema 中，需要对应的 Vue/Element Plus 运行时。
+- 日期、时间在 Element Plus 预览和 `@formily/antd` 生成代码中的值类型不同，接入业务时按项目需要处理值格式。
+- 每次保存会覆盖同名文件，请用版本管理保留历史。

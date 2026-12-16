@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Formily 表单",
+    "description": "在 DSH 右侧栏的标签页内嵌完整的 Formily 拖拽式设计器，包含组件面板、画布、大纲树、历史、属性配置、JSON Schema 编辑器、预览和 Element Plus 组件。模型也可以通过 formily_edit 与 formily_inspect 维护字段、校验、选项、嵌套对象、表单属性和初始值。每个表单保存为 formily/<id>.json、formily/<id>.schema.json 和 formily/<id>.tsx；设计器的保存与发布会把 Schema 写回工作区。标签页还提供原项目的 Element Plus 预览、原始 Schema、检查项、生成的 @formily/antd 代码和下载入口。"
+  }
+}
