@@ -40,6 +40,7 @@
   - `set-schema {schema}`（替换完整 Schema）
   - `set-initial-values {values}`
   - `set-form-props {props}`（表单级布局属性，如 labelCol、wrapperCol、layout）
+  - `set-form-effects {code}`（写入生成的 React 组件使用的 JavaScript effects 代码）
 - `formily_inspect`：列出表单，或读取摘要、字段列表、检查项、Schema、生成代码和原始模型。
 
 嵌套字段用点号路径维护，例如：
@@ -61,6 +62,23 @@
 工具字段支持：`Input`、`Input.TextArea`、`Password`、`InputNumber`、`Select`、`Radio.Group`、`Checkbox`、`Checkbox.Group`、`Switch`、`DatePicker`、`TimePicker`。设计器还支持 `Rate`、`Slider`、`TreeSelect`、`Cascader`、`Transfer`、`Upload`、`ObjectContainer`、`Card`、`Space`、`FormGrid`、`FormLayout`、`FormTab`、`FormCollapse`、`ArrayCards`、`ArrayTable`、`Text`、`Form`。设计器预览使用 Element Plus 组件；生成的 React 代码把 `InputNumber` 映射为 `@formily/antd` 的 `NumberPicker`。
 
 `Select`、`Radio.Group`、`Checkbox.Group` 需要 `enum` 选项；工具会把字符串或数字选项规范化为 `{ label, value }`。复杂场景（自定义校验、布局、动态显隐、数组表格等）可以直接在设计器里操作，或用 `set-schema` 替换完整 Schema。
+
+## Formily 特性
+
+插件围绕 Formily JSON Schema 工作，设计器、模型工具和导出文件共享同一份 Schema。以下 Formily guide 特性在插件中可用：
+
+- Schema 结构：`type`、`properties`、`items`、`required`、`enum`、`format`、`default`、`description`。
+- 组件与装饰器：`x-component`、`x-decorator`、`x-component-props`、`x-decorator-props`。
+- 校验：`required`、`x-validator`（`rules`）、`enum`、`format`、`x-validator` 字符串/对象/数组。
+- 联动与响应器：`x-reactions`（`reactions`，支持表达式字符串、对象、数组），设计器提供 ReactionsSetter，可在预览中执行表达式。
+- 字段状态：`x-visible`、`x-disabled`、`x-read-pretty`、`x-editable`、`x-content`、`x-display`、`x-pattern`、`x-hidden`、`x-index`、`x-effect`。
+- 布局与数组：`type: "void"` 布局容器、`FormGrid`/`FormLayout`/`FormTab`/`FormCollapse`、`items` 数组项 Schema；设计器调色板提供 `ArrayCards`/`ArrayTable`，生成代码和 Schema 还支持 `ArrayItems`。
+- 初始值：`initialValues` 通过 `set-initial-values` 维护，设计器预览和生成的 React 代码都会使用。
+- 表单级属性：`labelCol`、`wrapperCol`、`layout` 等通过 `formProps` 保存；工具用 `set-form-props` 维护。
+- 运行时：设计器使用内嵌的 Formily Vue 运行时；生成的 React 代码使用 `@formily/core`、`@formily/react`、`@formily/antd`，保留 Schema 中的 reactions、validation、布局和数组配置。
+- Effects：`set-form-effects` 写入的代码会生成到 React 组件的 `createForm({ effects(form) { ... } })` 中，并提供 Formily 的 `onField*`/`onForm*` 钩子；设计器预览支持 `x-reactions` 表达式，任意 JS effects 在生成的 React 应用中执行。
+
+`upsert-field` 的 `extra` 可以合并任意 Formily 字段 Schema 键，`reactions` 设置 `x-reactions`，`items` 设置数组项 Schema，`rules` 设置 `x-validator`；`set-schema` 可写入完整 Formily Schema。纯 JS 函数（如自定义 validator/reaction 函数）不能存进 JSON，请使用表达式字符串，或在生成的 React 代码中补充函数实现；表单级 effects 使用 `set-form-effects` 写入生成代码。
 
 ## 使用
 

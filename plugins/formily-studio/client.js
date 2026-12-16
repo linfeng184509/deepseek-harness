@@ -44,6 +44,9 @@ window.__ModuleLoader__.load({
     var NS = "formilyStudio";
     var TAB_KIND = "formily-studio";
     var TAB_ID = "@local/formily-studio";
+    function isRecord(value) {
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    }
     var EN = {
       panel: "Formily forms",
       title: "Formily studio",
@@ -342,13 +345,15 @@ window.__ModuleLoader__.load({
         storageValue(schema, formProps) {
           return JSON.stringify({ form: formProps ?? {}, schema });
         },
-        loadSchema(schema, formProps, updatedAt) {
+        loadSchema(schema, formProps, updatedAt, initialValues = {}) {
           if (!api.loaded || api.engine === null || api.toTree === null) return;
-          api.engine.setCurrentTree(api.toTree({ form: formProps ?? {}, schema }));
+          const form = { ...isRecord(formProps) ? formProps : {} };
+          if (isRecord(initialValues)) form.initialValues = initialValues;
+          api.engine.setCurrentTree(api.toTree({ form, schema }));
           api.lastLoadedSchema = JSON.parse(JSON.stringify(api.toSchema(api.engine.getCurrentTree()).schema));
           api.loadedUpdatedAt = updatedAt ?? "";
           try {
-            localStorage.setItem(DESIGNER_STORAGE_KEY, api.storageValue(schema, formProps));
+            localStorage.setItem(DESIGNER_STORAGE_KEY, api.storageValue(schema, form));
           } catch (error) {
             void error;
           }
@@ -362,7 +367,7 @@ window.__ModuleLoader__.load({
           if (!api.loaded || api.pending === null) return;
           const pending = api.pending;
           api.pending = null;
-          api.loadSchema(pending.schema, pending.formProps, pending.updatedAt);
+          api.loadSchema(pending.schema, pending.formProps, pending.updatedAt, pending.initialValues);
           api.loadedFormId = pending.formId;
         },
         adoptExisting() {
@@ -430,7 +435,7 @@ window.__ModuleLoader__.load({
           });
           return api.importPromise;
         },
-        attach(host, schema, formId, formProps, cwd, view = "DESIGNABLE", updatedAt = "") {
+        attach(host, schema, formId, formProps, cwd, view = "DESIGNABLE", updatedAt = "", initialValues = {}) {
           if (api.disposed) return;
           api.formId = formId;
           api.formProps = formProps ?? {};
@@ -443,13 +448,13 @@ window.__ModuleLoader__.load({
           api.detachRequested = false;
           if (api.loaded) {
             if (api.loadedFormId !== formId) {
-              api.loadSchema(schema, formProps, updatedAt);
+              api.loadSchema(schema, formProps, updatedAt, initialValues);
               api.loadedFormId = formId;
               api.setStatus("idle");
             }
             api.setView(view);
           } else {
-            api.pending = { schema, formProps, formId, updatedAt };
+            api.pending = { schema, formProps, formId, updatedAt, initialValues };
           }
           api.ensureApp().catch((error) => {
             void error;
@@ -460,16 +465,16 @@ window.__ModuleLoader__.load({
           if (api.loaded) api.container.remove();
           else api.detachRequested = true;
         },
-        reload(schema, formId, formProps, updatedAt = "") {
+        reload(schema, formId, formProps, updatedAt = "", initialValues = {}) {
           api.formId = formId;
           api.formProps = formProps ?? {};
           api.adoptExisting();
           if (api.loaded) {
-            api.loadSchema(schema, formProps, updatedAt);
+            api.loadSchema(schema, formProps, updatedAt, initialValues);
             api.loadedFormId = formId;
             api.setStatus("idle");
           } else {
-            api.pending = { schema, formProps, formId, updatedAt };
+            api.pending = { schema, formProps, formId, updatedAt, initialValues };
             try {
               localStorage.setItem(DESIGNER_STORAGE_KEY, api.storageValue(schema, formProps));
             } catch (error) {
@@ -477,7 +482,7 @@ window.__ModuleLoader__.load({
             }
           }
         },
-        sync(schema, formId, formProps, updatedAt) {
+        sync(schema, formId, formProps, updatedAt, initialValues = {}) {
           if (!api.loaded) {
             api.adoptExisting();
             if (!api.loaded) return false;
@@ -490,7 +495,7 @@ window.__ModuleLoader__.load({
             api.setStatus("stale", "");
             return false;
           }
-          api.loadSchema(schema, formProps, updatedAt);
+          api.loadSchema(schema, formProps, updatedAt, initialValues);
           api.loadedFormId = formId;
           api.setStatus("idle");
           return true;
@@ -543,10 +548,14 @@ window.__ModuleLoader__.load({
           api.setStatus("saving");
           try {
             const query = api.cwd === "" ? "" : `?cwd=${encodeURIComponent(api.cwd)}`;
+            const form = isRecord(formProps) ? formProps : {};
+            const { initialValues, ...cleanFormProps } = form;
+            const body = { id: api.formId, schema, formProps: cleanFormProps };
+            if (isRecord(initialValues)) body.initialValues = initialValues;
             const response = await fetch(`/formily-studio/save${query}`, {
               method: "POST",
               headers: { "Content-Type": "application/json", accept: "application/json" },
-              body: JSON.stringify({ id: api.formId, schema, formProps })
+              body: JSON.stringify(body)
             });
             let data = {};
             try {
@@ -611,12 +620,12 @@ window.__ModuleLoader__.load({
         if (!active || !designer) return void 0;
         const host = designerHostRef.current;
         if (!host) return void 0;
-        designer.attach(host, active.schema, active.id, active.formProps ?? {}, cwd, "DESIGNABLE", active.updatedAt);
+        designer.attach(host, active.schema, active.id, active.formProps ?? {}, cwd, "DESIGNABLE", active.updatedAt, active.initialValues ?? {});
         return () => designer.detach();
       }, [active?.id, cwd, designer]);
       import_react.default.useEffect(() => {
         if (!active || !designer) return;
-        designer.sync(active.schema, active.id, active.formProps ?? {}, active.updatedAt);
+        designer.sync(active.schema, active.id, active.formProps ?? {}, active.updatedAt, active.initialValues ?? {});
       }, [active?.updatedAt, active?.id, cwd, designer]);
       if (!active && state === null && error === "") {
         return /* @__PURE__ */ import_react.default.createElement("div", { style: pageStyles }, /* @__PURE__ */ import_react.default.createElement(LoadingState, { t }));
@@ -654,7 +663,7 @@ window.__ModuleLoader__.load({
       } }), /* @__PURE__ */ import_react.default.createElement(ToolbarButton, { label: t("publishDesigner"), onClick: () => {
         if (designer) void designer.saveCurrent();
       } }), /* @__PURE__ */ import_react.default.createElement(ToolbarButton, { label: t("reloadDesigner"), onClick: () => {
-        if (designer) designer.reload(active.schema, active.id, active.formProps ?? {}, active.updatedAt);
+        if (designer) designer.reload(active.schema, active.id, active.formProps ?? {}, active.updatedAt, active.initialValues ?? {});
       } })), statusText !== "" ? /* @__PURE__ */ import_react.default.createElement("div", { style: { marginTop: 6, fontSize: 11, lineHeight: "16px", color: statusColor } }, statusText) : null), /* @__PURE__ */ import_react.default.createElement("div", { style: { flex: 1, minHeight: 0, overflow: "hidden" } }, /* @__PURE__ */ import_react.default.createElement("div", { ref: designerHostRef, style: { width: "100%", height: "100%", minHeight: 0 } })));
     }
     var inject = ["slots"];

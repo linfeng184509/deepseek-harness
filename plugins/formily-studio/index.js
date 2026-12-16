@@ -15,7 +15,7 @@ export const name = 'formily-studio'
 
 export const inject = ['tools']
 
-const OPS = ['set-form', 'upsert-field', 'remove-field', 'set-schema', 'set-initial-values', 'set-form-props']
+const OPS = ['set-form', 'upsert-field', 'remove-field', 'set-schema', 'set-initial-values', 'set-form-props', 'set-form-effects']
 
 const DESIGNER_ROOT = path.resolve(import.meta.dirname, 'designer')
 
@@ -30,18 +30,23 @@ Use \`formily_edit\` to create or update one Formily JSON Schema form and \`form
 - Supported field types: string, number, boolean, array, object, void. Use void for layout containers such as Card, Space, FormGrid, FormLayout, FormTab, and FormCollapse.
 - The **Formily forms** tab contains only the embedded element-formily-designer: drag-and-drop palette, canvas, outline tree, history, property settings, its own JSON Schema editor and preview view tools, and Element Plus components. The panel has no separate preview, Schema, React, or findings tabs. Its Save and Publish buttons write the edited schema and form props back to the workspace.
 - The generated React file maps the supported fields to \`@formily/antd\` components (InputNumber becomes NumberPicker); advanced designer components are preserved in the schema but need the Element Plus/Vue runtime.
-- Use the same component names as the designer palette. \`upsert-field\` accepts Input, Input.TextArea, Password, InputNumber, Rate, Slider, Select, TreeSelect, Cascader, Transfer, Radio, Radio.Group, Checkbox, Checkbox.Group, Switch, DatePicker, TimePicker, Upload, Text, Card, Space, FormGrid, FormLayout, FormTab, FormCollapse, ArrayCards, ArrayTable, and Form. Layout components use type void and nested fields use dotted names. Use \`set-schema\` when a form needs designer subcomponents such as FormGrid.GridColumn, FormTab.TabPane, FormCollapse.Item, ArrayTable.Column, or ArrayCards.Index/Addition/Remove.
+- Use Formily component names. The designer palette includes Input, Input.TextArea, Password, InputNumber, Rate, Slider, Select, TreeSelect, Cascader, Transfer, Radio, Radio.Group, Checkbox, Checkbox.Group, Switch, DatePicker, TimePicker, Upload, Text, Card, Space, FormGrid, FormLayout, FormTab, FormCollapse, ArrayCards, ArrayTable, and Form; \`upsert-field\` also accepts ArrayItems for the generated React code. Layout components use type void and nested fields use dotted names. Use \`set-schema\` when a form needs subcomponents such as FormGrid.GridColumn, FormTab.TabPane, FormCollapse.Item, ArrayTable.Column, ArrayCards.Index/Addition/Remove, or ArrayItems.Item/Addition/Remove.
 - Select, Radio.Group, and Checkbox.Group need \`enum\` options. Array fields rendered with Select use \`x-component-props.multiple\`. DatePicker and TimePicker render string fields.
 - Use \`upsert-field\` with a dotted name such as \`user.name\` for nested objects. Use \`set-schema\` only for advanced Formily features the field operations do not cover.
+- Formily schema features are preserved end to end. \`upsert-field\` accepts \`reactions\` (x-reactions: expression string, object, or array), \`items\` (array item schema), and \`extra\` (any Formily field schema keys, including x-visible, x-disabled, x-read-pretty, x-editable, x-content, x-display, x-pattern, x-decorator-props, x-index, x-effect). \`rules\` sets x-validator. The designer's property setters, ReactionsSetter, and JSON Schema editor support these fields, and the preview and generated React code keep them.
+- Form initial values are stored separately from the schema, used by the designer preview and generated React code, and maintained with \`set-initial-values\`.
+- Formily JS functions such as createEffect callbacks or custom validator/reaction functions are not JSON. Use expression strings in x-reactions/x-validator or add the functions in the generated React code.
+- Use \`set-form-effects {code}\` to store JavaScript effects code for the generated React component. The code is inserted inside \`createForm({ effects(form) { ... } })\` with the Formily effect hooks available; the designer preview executes x-reactions expressions, while arbitrary JS effects run in the generated app.
 
 ### Operations
 
 - \`set-form {name, description?}\`
-- \`upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?}\`
+- \`upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?, reactions?, items?, extra?}\`
 - \`remove-field {name}\`
 - \`set-schema {schema}\` (replaces the whole schema)
 - \`set-initial-values {values}\`
 - \`set-form-props {props}\` (form-level layout props such as labelCol, wrapperCol, layout)
+- \`set-form-effects {code}\` (JavaScript effects code for the generated React component)
 
 ### Workflow
 
@@ -75,6 +80,18 @@ function issueLines(issues, limit = 12) {
 
 function fieldLines(schema) {
   const lines = []
+  const visitItems = (field, fieldPath) => {
+    const items = Array.isArray(field.items) ? field.items : field.items === undefined ? [] : [field.items]
+    for (const item of items) {
+      if (!isPlainObject(item)) continue
+      if (isPlainObject(item.properties)) {
+        visit(item, `${fieldPath}[]`)
+      } else {
+        const component = typeof item['x-component'] === 'string' ? item['x-component'] : '-'
+        lines.push(`- ${fieldPath}[] [${String(item.type ?? '?')}/${component}] ${String(item.title ?? 'item')}`)
+      }
+    }
+  }
   const visit = (node, prefix) => {
     if (!isPlainObject(node) || !isPlainObject(node.properties)) return
     for (const [key, field] of Object.entries(node.properties)) {
@@ -83,6 +100,7 @@ function fieldLines(schema) {
       const component = typeof field['x-component'] === 'string' ? field['x-component'] : '-'
       lines.push(`- ${fieldPath} [${String(field.type ?? '?')}/${component}] ${String(field.title ?? key)}${field.required === true ? ' *' : ''}`)
       visit(field, fieldPath)
+      visitItems(field, fieldPath)
     }
   }
   visit(schema, '')
@@ -361,6 +379,14 @@ function registerSaveRoute(webCtx, store, resolveDir) {
         jsonResponse(res, { error: 'formProps must be an object' }, 400)
         return
       }
+      if (body.initialValues !== undefined && !isPlainObject(body.initialValues)) {
+        jsonResponse(res, { error: 'initialValues must be an object' }, 400)
+        return
+      }
+      if (body.effects !== undefined && typeof body.effects !== 'string') {
+        jsonResponse(res, { error: 'effects must be a string' }, 400)
+        return
+      }
       try {
         const requestedCwd = new URL(req.url ?? '/', 'http://localhost').searchParams.get('cwd') ?? undefined
         const dir = requestedCwd !== undefined && requestedCwd !== ''
@@ -379,6 +405,10 @@ function registerSaveRoute(webCtx, store, resolveDir) {
           ...existing,
           schema: JSON.parse(JSON.stringify(body.schema)),
           formProps: body.formProps === undefined ? (existing.formProps ?? {}) : JSON.parse(JSON.stringify(body.formProps)),
+          initialValues: body.initialValues === undefined
+            ? (existing.initialValues ?? {})
+            : JSON.parse(JSON.stringify(body.initialValues)),
+          effects: body.effects === undefined ? (existing.effects ?? '') : body.effects,
           updatedAt: new Date().toISOString(),
         }
         const report = validateModel(next)
@@ -463,11 +493,12 @@ export function apply(ctx, config) {
       'Create or update one Formily JSON Schema form that is exported as a schema and React component.',
       'Pass `form` (ASCII slug) plus `ops`. Supported ops:',
       'set-form {name, description?};',
-      'upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?}; component names match the designer palette; layout containers use type void and nested fields use dotted names;',
+      'upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?, reactions?, items?, extra?}; component names match the designer palette; layout containers use type void and nested fields use dotted names; reactions sets x-reactions, items sets the array item schema, and extra merges any Formily field schema keys;',
       'remove-field {name};',
       'set-schema {schema};',
       'set-initial-values {values};',
-      'set-form-props {props}.',
+      'set-form-props {props};',
+      'set-form-effects {code}.',
       'Existing fields are preserved when omitted. Dotted names create nested objects. The call returns findings and the written files.',
     ].join(' '),
     parameters: {

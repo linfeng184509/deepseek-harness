@@ -37,11 +37,17 @@ const withSaveHook = patched.replace(
   'const P2t=n=>{const __formilySchema=JSON.stringify(nie(n.getCurrentTree()));localStorage.setItem("formily-schema",__formilySchema),window.__FORMILY_DESIGNER_SAVE__&&window.__FORMILY_DESIGNER_SAVE__(__formilySchema),j9e.success("Save Success")}',
 ).replace('cdn:"/public/js"', 'cdn:"/formily-studio/designer/js"')
 const withWorkerPaths = withSaveHook.replaceAll('"/assets/', '"/formily-studio/designer/assets/')
+const previewNeedle = 'const e=di(d_())'
+if (!withWorkerPaths.includes(previewNeedle)) throw new Error('built designer preview createForm call changed')
+const withInitialValues = withWorkerPaths.replace(
+  previewNeedle,
+  'const e=di(d_({initialValues:n.tree?.props?.initialValues||{}}))',
+)
 
 await rm(outputRoot, { recursive: true, force: true })
 await mkdir(outputRoot, { recursive: true })
 await cp(path.join(sourceRoot, 'docs', 'assets'), path.join(outputRoot, 'assets'), { recursive: true })
-await writeFile(path.join(outputRoot, 'assets', path.basename(scriptSource)), withWorkerPaths, 'utf8')
+await writeFile(path.join(outputRoot, 'assets', path.basename(scriptSource)), withInitialValues, 'utf8')
 await rename(path.join(outputRoot, 'assets', path.basename(scriptSource)), path.join(outputRoot, 'assets', 'designer.js'))
 await rename(path.join(outputRoot, 'assets', path.basename(styleSource)), path.join(outputRoot, 'assets', 'designer.css'))
 const stylePath = path.join(outputRoot, 'assets', 'designer.css')

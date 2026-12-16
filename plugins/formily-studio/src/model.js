@@ -52,6 +52,15 @@ export const COMPONENTS = [
   'ArrayTable.Remove',
   'ArrayTable.MoveDown',
   'ArrayTable.MoveUp',
+  'ArrayItems',
+  'ArrayItems.Item',
+  'ArrayItems.Addition',
+  'ArrayItems.Remove',
+  'ArrayItems.MoveDown',
+  'ArrayItems.MoveUp',
+  'ArrayItems.SortHandle',
+  'ArrayItems.Index',
+  'ArrayItems.Copy',
   'Text',
   'Form',
 ]
@@ -68,7 +77,7 @@ const STRING_COMPONENTS = new Set(['Input', 'Input.TextArea', 'Password', 'DateP
 const BOOLEAN_COMPONENTS = new Set(['Switch', 'Checkbox'])
 const OPTION_COMPONENTS = new Set(['Select', 'Radio.Group', 'Checkbox.Group'])
 const NUMBER_COMPONENTS = new Set(['InputNumber', 'Rate', 'Slider'])
-const ARRAY_COMPONENTS = new Set(['Upload', 'Transfer', 'ArrayCards', 'ArrayTable'])
+const ARRAY_COMPONENTS = new Set(['Upload', 'Transfer', 'ArrayCards', 'ArrayTable', 'ArrayItems'])
 const VOID_COMPONENTS = new Set([
   'Card',
   'Space',
@@ -118,6 +127,7 @@ export function emptyModel(id) {
     schema: emptySchema(),
     formProps: {},
     initialValues: {},
+    effects: '',
     updatedAt: new Date().toISOString(),
   }
 }
@@ -135,6 +145,7 @@ export function normalizeModel(raw, id) {
     schema: isPlainObject(value.schema) ? migrateSchema(value.schema) : emptySchema(),
     formProps: isPlainObject(value.formProps) ? value.formProps : {},
     initialValues: isPlainObject(value.initialValues) ? value.initialValues : {},
+    effects: typeof value.effects === 'string' ? value.effects : '',
     ...(typeof value.updatedAt === 'string' ? { updatedAt: value.updatedAt } : {}),
   }
 }
@@ -211,6 +222,10 @@ function assertValidator(value) {
   throw new Error('rules must be a validator string, object, array, or null')
 }
 
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value))
+}
+
 function upsertField(model, op) {
   const segments = parsePath(op.name)
   const { parent, key } = findParent(model.schema, segments)
@@ -284,6 +299,24 @@ function upsertField(model, op) {
     if (op.default === null) delete next.default
     else next.default = op.default
   }
+  if (op.reactions !== undefined) {
+    if (op.reactions === null) delete next['x-reactions']
+    else if (typeof op.reactions !== 'string' && !Array.isArray(op.reactions) && !isPlainObject(op.reactions)) {
+      throw new Error('reactions must be a string, object, array, or null')
+    } else next['x-reactions'] = cloneJson(op.reactions)
+  }
+  if (op.items !== undefined) {
+    if (op.items === null) delete next.items
+    else if (!isPlainObject(op.items) && !Array.isArray(op.items)) throw new Error('items must be an object, array, or null')
+    else next.items = cloneJson(op.items)
+  }
+  if (op.extra !== undefined) {
+    if (!isPlainObject(op.extra)) throw new Error('extra must be an object')
+    for (const [extraKey, extraValue] of Object.entries(op.extra)) {
+      if (extraValue === undefined) continue
+      next[extraKey] = cloneJson(extraValue)
+    }
+  }
   parent.properties[key] = next
 }
 
@@ -336,6 +369,16 @@ export function applyOps(model, ops) {
       case 'set-form-props': {
         if (!isPlainObject(op.props)) throw new Error('form props must be an object')
         next.formProps = JSON.parse(JSON.stringify(op.props))
+        break
+      }
+      case 'set-form-effects': {
+        if (typeof op.code !== 'string') throw new Error('effects code must be a string')
+        try {
+          new Function('form', op.code)
+        } catch (error) {
+          throw new Error(`effects code has a syntax error: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        next.effects = op.code
         break
       }
       default:
@@ -407,6 +450,42 @@ function validateEnum(issues, field, path) {
   }
 }
 
+function validateFormilyFeatures(issues, field, path, counters) {
+  const reactions = field['x-reactions']
+  if (reactions !== undefined && reactions !== null
+    && typeof reactions !== 'string' && !Array.isArray(reactions) && !isPlainObject(reactions)) {
+    pushIssue(issues, 'error', 'REACTIONS_TYPE', 'x-reactions must be a string, object, or array.', path)
+  }
+  for (const key of ['x-visible', 'x-disabled', 'x-read-pretty', 'x-editable', 'x-hidden']) {
+    const value = field[key]
+    if (value !== undefined && typeof value !== 'boolean' && typeof value !== 'string' && !isPlainObject(value)) {
+      pushIssue(issues, 'warning', 'REACTIVE_PROPERTY_TYPE', `${key} must be a boolean, expression string, or object.`, path)
+    }
+  }
+  if (field['x-display'] !== undefined && typeof field['x-display'] !== 'string') {
+    pushIssue(issues, 'error', 'DISPLAY_TYPE', 'x-display must be a string.', path)
+  }
+  if (field['x-decorator-props'] !== undefined && !isPlainObject(field['x-decorator-props'])) {
+    pushIssue(issues, 'error', 'DECORATOR_PROPS', 'x-decorator-props must be an object.', path)
+  }
+  if (field['x-index'] !== undefined && typeof field['x-index'] !== 'number') {
+    pushIssue(issues, 'warning', 'INDEX_TYPE', 'x-index must be a number.', path)
+  }
+  if (field['x-effect'] !== undefined
+    && typeof field['x-effect'] !== 'string' && !Array.isArray(field['x-effect']) && !isPlainObject(field['x-effect'])) {
+    pushIssue(issues, 'warning', 'EFFECT_TYPE', 'x-effect must be a string, object, or array.', path)
+  }
+  if (field.items !== undefined) {
+    if (!isPlainObject(field.items) && !Array.isArray(field.items)) {
+      pushIssue(issues, 'error', 'ITEMS_TYPE', 'items must be an object or array.', path)
+    } else if (Array.isArray(field.items)) {
+      for (const item of field.items) validateField(issues, item, `${path}[]`, counters)
+    } else {
+      validateField(issues, field.items, `${path}[]`, counters)
+    }
+  }
+}
+
 function validateField(issues, field, path, counters) {
   if (!isPlainObject(field)) {
     pushIssue(issues, 'error', 'FIELD_SCHEMA', 'Field schema must be an object.', path)
@@ -437,6 +516,7 @@ function validateField(issues, field, path, counters) {
   if (field.format !== undefined && typeof field.format !== 'string') {
     pushIssue(issues, 'error', 'FORMAT_TYPE', 'format must be a string.', path)
   }
+  validateFormilyFeatures(issues, field, path, counters)
   validateEnum(issues, field, path)
   if (isPlainObject(field.properties)) {
     const entries = Object.entries(field.properties)
@@ -491,6 +571,9 @@ export function validateModel(model) {
     if (!isPlainObject(model.formProps)) {
       pushIssue(issues, 'error', 'FORM_PROPS', 'Form props must be an object.')
     }
+    if (model.effects !== undefined && typeof model.effects !== 'string') {
+      pushIssue(issues, 'error', 'FORM_EFFECTS', 'Form effects must be a string.')
+    }
     if (!isPlainObject(model.schema)) {
       pushIssue(issues, 'error', 'SCHEMA', 'Formily schema must be an object.')
     } else {
@@ -543,6 +626,10 @@ export function usedComponents(schema) {
     if (typeof node['x-component'] === 'string') used.add(node['x-component'])
     if (isPlainObject(node.properties)) {
       for (const child of Object.values(node.properties)) visit(child)
+    }
+    if (isPlainObject(node.items)) visit(node.items)
+    else if (Array.isArray(node.items)) {
+      for (const item of node.items) visit(item)
     }
   }
   visit(schema)
