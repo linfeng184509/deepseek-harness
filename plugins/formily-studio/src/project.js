@@ -326,6 +326,11 @@ function formilyAntdLess(): Plugin {
 
 export default defineConfig({
   plugins: [react(), formilyAntdLess()],
+  server: {
+    watch: {
+      ignored: ['**/.*.tmpdir/**', '**/*.tmp'],
+    },
+  },
   css: {
     preprocessorOptions: {
       less: {
@@ -387,6 +392,7 @@ import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App'
 import 'antd/dist/antd.css'
+import '@formily/antd/esm/style'
 import './index.css'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
@@ -582,6 +588,11 @@ import vue from '@vitejs/plugin-vue'
 
 export default defineConfig({
   plugins: [vue()],
+  server: {
+    watch: {
+      ignored: ['**/.*.tmpdir/**', '**/*.tmp'],
+    },
+  },
 })
 `,
     'tsconfig.json': `${JSON.stringify({
@@ -635,6 +646,7 @@ dist
 import { createPinia } from 'pinia'
 import ElementPlus from 'element-plus'
 import 'element-plus/dist/index.css'
+import '@formily/element-plus/esm/style'
 import App from './App.vue'
 import router from './router'
 import './style.css'

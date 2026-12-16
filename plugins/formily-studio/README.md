@@ -160,7 +160,7 @@ const { status, lastMessage, send } = useWebSocket({ url: 'ws://localhost:8080/w
 
 状态 Store 可通过 `useAppStore` 访问：`formValues[formId]`、`formSubmitting[formId]`、`lastSubmission[formId]` 和 `activeFormId`。React 使用 `src/store/app.ts`，Vue 使用 `src/stores/app.ts`。
 
-独立导出的 `formily/<id>.tsx` / `<id>.vue` 如果包含 API 调用会直接导入 axios；请确保使用这些独立文件的项目安装了 `axios`。通过 `formily_project` 生成的前端项目已经包含 axios。
+独立导出的 `formily/<id>.tsx` / `<id>.vue` 如果包含 API 调用会直接导入 axios；请确保使用这些独立文件的项目安装了 `axios`。通过 `formily_project` 生成的前端项目已经包含 axios。独立表单使用 `@formily/antd/esm/*` 和 `@formily/element-plus/esm/*` 子路径导入，不强制要求 less/sass；生成的项目会在入口导入完整样式（React 使用 less，Vue 使用 sass）。
 - 动作：
   - `create {directory?, name?, includeForms?, framework?}`：创建项目，默认目录 `formily-project`，`framework` 可选 `react`（默认）或 `vue`，默认把当前工作区表单集成进去。
   - `sync {directory?}`：重新生成所有工作区表单组件和注册表。
@@ -172,11 +172,13 @@ const { status, lastMessage, send } = useWebSocket({ url: 'ws://localhost:8080/w
 
 典型流程：`create` → `install` → `build`。设计器或模型修改表单后调用 `sync`，再重新构建。生成的表单组件会使用与设计器一致的 Schema、初始值、API 集成和 Formily 组件映射；React 项目中的 `Card`、`Rate`、`Slider`、`Text` 映射到 antd/本地组件，Vue 项目中映射到 Element Plus/本地包装组件；`ArrayCards`、`ArrayTable`、`FormGrid`、`FormLayout`、`FormTab`、`FormCollapse` 等使用对应的 `@formily/antd` 或 `@formily/element-plus` 组件。
 
-React 项目的 `vite.config.ts` 已处理 `@formily/antd` 样式中的 `~antd` 路径和 Less 内联 JavaScript；Vue 项目依赖 `sass` 处理 `@formily/element-plus` 的 SCSS。两种项目都已验证可以安装依赖并完成生产构建。
+React 项目的 `vite.config.ts` 已处理 `@formily/antd` 样式中的 `~antd` 路径和 Less 内联 JavaScript；Vue 项目依赖 `sass` 处理 `@formily/element-plus` 的 SCSS。两种项目的 Vite 配置都会忽略 `**/.*.tmpdir/**` 和 `**/*.tmp`，避免 Windows 上原子写入临时目录触发 Vite watcher EBUSY。两种项目都已验证可以安装依赖并完成生产构建。
 
 第三方组件库：先调用 `register-component {name, module, exportName?}`，再在表单 schema 中用该 `name` 作为 `x-component`。设计器预览只内置 Element Plus 组件，对未知组件会给出警告；生成的 React/Vue 项目会通过 `src/components/index.ts` 渲染它。注册组件名应为简单标识符；子组件用 `Root.Sub` 形式引用已注册的根组件。
 
 ## 使用
+
+当需求包含表单的前端页面或应用时，优先使用本插件：用 `formily_edit` 创建/校验表单，用 `formily_project` 创建或集成前端项目，再定制生成的页面。不要默认手写表单字段。
 
 1. 在对话中描述表单，例如：“帮我做一个用户注册表单：姓名、邮箱、角色（管理员/成员）、订阅通知。”
 2. 模型调用 `formily_edit` 创建文档和字段，再调用 `formily_inspect` 检查。

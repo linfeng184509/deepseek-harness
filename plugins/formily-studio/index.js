@@ -24,6 +24,8 @@ const DESIGNER_ROOT = path.resolve(import.meta.dirname, 'designer')
 
 const GUIDANCE = `## Formily forms
 
+**Use this plugin by default for forms in React/Vue frontend work.** When the user asks for a frontend app with forms (login, registration, settings, etc.), create the form with \`formily_edit\`, validate it, and integrate the generated schema/component instead of hand-writing the form fields. For a new frontend app, prefer \`formily_project\` to scaffold and integrate the forms, then customize the generated app.
+
 Use \`formily_edit\` to create or update one Formily JSON Schema form and \`formily_inspect\` to read it back. Each form is exported to the workspace as \`formily/<id>.json\`, \`formily/<id>.schema.json\`, \`formily/<id>.tsx\`, and \`formily/<id>.vue\`; the user designs, previews, edits the schema, and saves changes in the **Formily forms** tab of the right sidebar.
 
 ### Model
@@ -71,6 +73,8 @@ Use \`formily_edit\` to create or update one Formily JSON Schema form and \`form
 5. When the user changes a field, update the model immediately; do not keep a second description in chat.`
 
 const PROJECT_GUIDANCE = `## Formily frontend projects
+
+**Prefer this tool over hand-scaffolding when the user asks to create a React or Vue frontend project.** Scaffold with \`create\`, integrate the forms, then customize the generated app.
 
 Use \`formily_project\` to create and manage a standalone Vite + TypeScript frontend project for the workspace forms. Choose \`framework: "react"\` (React 18 + antd 4 + @formily/antd + Zustand) or \`framework: "vue"\` (Vue 3 + Element Plus + @formily/vue + @formily/element-plus + Pinia). The generated project includes a layout, a sidebar menu, a route per form, a registry in \`src/forms/registry.ts\`, and a state store (\`src/store/app.ts\` for React, \`src/stores/app.ts\` for Vue). It also includes an axios-based shared HTTP client in \`src/services/http.ts\`, a WebSocket client in \`src/services/websocket.ts\`, and framework routing (react-router-dom or vue-router).
 
@@ -572,7 +576,7 @@ export function apply(ctx, config) {
   const editTool = {
     name: 'formily_edit',
     description: [
-      'Create or update one Formily JSON Schema form that is exported as a schema, React component, and Vue component.',
+      'Create or update one Formily JSON Schema form that is exported as a schema, React component, and Vue component. Use this by default for form UI in frontend work.',
       'Pass `form` (ASCII slug) plus `ops`. Supported ops:',
       'set-form {name, description?};',
       'upsert-field {name, title?, type?, component?, required?, description?, enum?, format?, props?, rules?, pattern?, default?, reactions?, items?, extra?, apiOptions?}; component names match the designer palette; layout containers use type void and nested fields use dotted names; reactions sets x-reactions, items sets the array item schema, extra merges any Formily field schema keys, and apiOptions loads field options from a REST endpoint;',
@@ -759,7 +763,7 @@ export function apply(ctx, config) {
   const projectTool = {
     name: 'formily_project',
     description: [
-      'Create and manage a standalone Vite + TypeScript Formily frontend project for the workspace forms, using React or Vue.',
+      'Create and manage a standalone Vite + TypeScript Formily frontend project for the workspace forms, using React or Vue. Prefer this tool over hand-scaffolding when the user asks to build a React or Vue frontend.',
       'React projects include Zustand; Vue projects include Pinia. Generated forms sync values and submission state with the store.',
       'Actions: create, sync, add-form, remove-form, register-component, remove-component, install, build, status.',
       'create scaffolds the project (framework react or vue) and integrates existing forms; sync regenerates every workspace form and the registry; register-component adds a third-party component to the generated custom component map; install/build run npm, pnpm, or yarn; status reports integrated forms, dependencies, custom components, and build output.',

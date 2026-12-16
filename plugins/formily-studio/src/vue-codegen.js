@@ -60,6 +60,33 @@ const VUE_LOCAL_COMPONENTS = {
   TreeSelect: 'TreeSelectField',
 }
 
+const VUE_IMPORT_PATHS = {
+  Form: 'form',
+  FormItem: 'form-item',
+  Submit: 'submit',
+  Input: 'input',
+  Password: 'password',
+  InputNumber: 'input-number',
+  Select: 'select',
+  Radio: 'radio',
+  Checkbox: 'checkbox',
+  Switch: 'switch',
+  DatePicker: 'date-picker',
+  TimePicker: 'time-picker',
+  Upload: 'upload',
+  Transfer: 'transfer',
+  Cascader: 'cascader',
+  ArrayCards: 'array-cards',
+  ArrayItems: 'array-items',
+  ArrayTable: 'array-table',
+  FormGrid: 'form-grid',
+  FormLayout: 'form-layout',
+  FormTab: 'form-tab',
+  FormCollapse: 'form-collapse',
+  Space: 'space',
+  PreviewText: 'preview-text',
+}
+
 function toVueSchema(value) {
   if (Array.isArray(value)) return value.map(toVueSchema)
   if (!isPlainObject(value)) return value
@@ -141,7 +168,7 @@ export function toVueCode(model, options = {}) {
     ...(hasEffects ? ["import * as FormilyCore from '@formily/core'"] : []),
     `import { ${vueImports.join(', ')} } from '@formily/vue'`,
     ...(needsModelField || needsCard || needsText ? ["import { defineComponent, h } from 'vue'"] : []),
-    `import { ${importList.join(', ')} } from '@formily/element-plus'`,
+    ...importList.map(name => `import { ${name} } from '@formily/element-plus/esm/${VUE_IMPORT_PATHS[name] ?? name}'`),
     ...(localElImports.length === 0 ? [] : [`import { ${localElImports.join(', ')} } from 'element-plus'`]),
     ...(hasCustomComponents ? ["import { customComponents } from '../components'"] : []),
     ...(hasStore ? ["import { useAppStore } from '../stores/app'"] : []),

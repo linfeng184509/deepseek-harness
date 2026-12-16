@@ -63,6 +63,33 @@ const ANTD_COMPONENT_BASES = {
   Slider: 'Slider',
 }
 
+const REACT_IMPORT_PATHS = {
+  Form: 'form',
+  FormItem: 'form-item',
+  Submit: 'submit',
+  Input: 'input',
+  Password: 'password',
+  NumberPicker: 'number-picker',
+  Select: 'select',
+  Radio: 'radio',
+  Checkbox: 'checkbox',
+  Switch: 'switch',
+  DatePicker: 'date-picker',
+  TimePicker: 'time-picker',
+  Upload: 'upload',
+  Transfer: 'transfer',
+  TreeSelect: 'tree-select',
+  Cascader: 'cascader',
+  ArrayCards: 'array-cards',
+  ArrayItems: 'array-items',
+  ArrayTable: 'array-table',
+  FormGrid: 'form-grid',
+  FormLayout: 'form-layout',
+  FormTab: 'form-tab',
+  FormCollapse: 'form-collapse',
+  Space: 'space',
+}
+
 function toAntdSchema(value) {
   if (Array.isArray(value)) return value.map(toAntdSchema)
   if (!isPlainObject(value)) return value
@@ -204,7 +231,7 @@ export function toReactCode(model, options = {}) {
     "import { createForm } from '@formily/core'",
     ...(hasEffects ? ["import * as FormilyCore from '@formily/core'"] : []),
     "import { createSchemaField } from '@formily/react'",
-    `import { ${importList.join(', ')} } from '@formily/antd'`,
+    ...importList.map(name => `import { ${name} } from '@formily/antd/esm/${REACT_IMPORT_PATHS[name] ?? name}'`),
     ...(antdImportList.length === 0
       ? []
       : [`import { ${antdImportList.map(name => `${name} as Antd${name}`).join(', ')} } from 'antd'`]),
