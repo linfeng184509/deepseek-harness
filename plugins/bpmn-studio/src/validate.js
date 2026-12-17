@@ -1,13 +1,14 @@
 /**
  * Closed-loop checks for a process document: structural BPMN validity plus the
  * requirement facts a complete hand-over needs (roles, departments, positions,
- * platforms, forms, documents, business rules, conditions, groups).
+ * platforms, forms, documents, business rules, conditions, groups, ER entities,
+ * fields, and relations).
  *
  * Every finding names the entity it concerns so a model can repair it with one
  * `bpmn_edit` call and the panel can point at the node.
  */
 
-import { HUMAN_PLATFORM_KINDS, SYSTEM_PLATFORM_KINDS } from './model.js'
+import { DATA_TYPES, HUMAN_PLATFORM_KINDS, RELATION_TYPES, SYSTEM_PLATFORM_KINDS } from './model.js'
 
 const HUMAN_PLATFORMS = new Set(HUMAN_PLATFORM_KINDS)
 const SYSTEM_PLATFORMS = new Set(SYSTEM_PLATFORM_KINDS)
@@ -116,12 +117,15 @@ export function evaluate(model) {
   const platforms = Array.isArray(model.platforms) ? model.platforms : []
   const forms = Array.isArray(model.forms) ? model.forms : []
   const groups = Array.isArray(model.groups) ? model.groups : []
+  const entities = Array.isArray(model.entities) ? model.entities : []
+  const relations = Array.isArray(model.relations) ? model.relations : []
 
   const nodesById = new Map(nodes.map(node => [node.id, node]))
   const rolesById = new Map(roles.map(role => [role.id, role]))
   const departmentsById = new Map(departments.map(department => [department.id, department]))
   const positionsById = new Map(positions.map(position => [position.id, position]))
   const platformsById = new Map(platforms.map(platform => [platform.id, platform]))
+  const entitiesById = new Map(entities.map(entity => [entity.id, entity]))
   const starts = nodes.filter(node => node.kind === 'start')
   const ends = nodes.filter(node => node.kind === 'end')
 
@@ -321,6 +325,64 @@ export function evaluate(model) {
     if (owners.length > 1) add('info', `节点「${label(nodesById.get(nodeId))}」同时属于 ${owners.length} 个分组。`, { entity: 'node', entityId: nodeId, code: 'MULTI_GROUP' })
   }
 
+  if (entities.length === 0) {
+    add('info', '尚未生成 ER 关系模型与数据字典。', {
+      code: 'NO_ER_MODEL',
+      hint: '让模型分析表单、单据和业务对象，生成实体、字段、主键和关系。',
+    })
+  }
+  const tableNames = new Map()
+  for (const entity of entities) {
+    const fields = Array.isArray(entity.fields) ? entity.fields : []
+    if (fields.length === 0) {
+      add('warning', `实体「${nameOf(entity)}」还没有字段。`, { entity: 'entity', entityId: entity.id, code: 'NO_ENTITY_FIELDS' })
+    }
+    if (!fields.some(field => field.primaryKey)) {
+      add('warning', `实体「${nameOf(entity)}」没有声明主键。`, { entity: 'entity', entityId: entity.id, code: 'NO_PRIMARY_KEY' })
+    }
+    const tableName = entity.tableName || entity.id
+    if (tableNames.has(tableName)) {
+      add('warning', `实体表名「${tableName}」重复。`, { entity: 'entity', entityId: entity.id, code: 'DUPLICATE_TABLE_NAME' })
+    }
+    tableNames.set(tableName, entity)
+    const fieldNames = new Map()
+    let undocumented = 0
+    for (const field of fields) {
+      if (!field.name) add('error', `实体「${nameOf(entity)}」有字段缺少字段名。`, { entity: 'entity', entityId: entity.id, code: 'NO_ENTITY_FIELD_NAME' })
+      if (!DATA_TYPES.includes(field.type)) add('error', `实体「${nameOf(entity)}」字段「${field.name ?? field.id ?? '?'}」数据类型无效。`, { entity: 'entity', entityId: entity.id, code: 'BAD_ENTITY_FIELD_TYPE' })
+      if (field.name !== undefined && fieldNames.has(field.name)) {
+        add('warning', `实体「${nameOf(entity)}」字段名「${field.name}」重复。`, { entity: 'entity', entityId: entity.id, code: 'DUPLICATE_ENTITY_FIELD' })
+      }
+      if (field.name !== undefined) fieldNames.set(field.name, field)
+      if (!field.description) undocumented += 1
+    }
+    if (undocumented > 0) {
+      add('info', `实体「${nameOf(entity)}」有 ${undocumented} 个字段缺少数据字典说明。`, { entity: 'entity', entityId: entity.id, code: 'FIELD_DESCRIPTION_MISSING' })
+    }
+  }
+  if (entities.length > 0 && relations.length === 0) {
+    add('warning', '还没有定义实体关系（1:1、1:N、N:1、N:M）。', { code: 'NO_RELATIONS', hint: '用 upsert-relation 补充实体之间的关系。' })
+  }
+  for (const relation of relations) {
+    if (!RELATION_TYPES.includes(relation.type)) {
+      add('error', `关系「${relation.id ?? '?'}」的类型无效。`, { entity: 'relation', entityId: relation.id ?? '', code: 'BAD_RELATION_TYPE' })
+    }
+    if (!entitiesById.has(relation.from)) {
+      add('error', `关系「${relation.id ?? '?'}」引用了不存在的起点实体 ${relation.from}。`, { entity: 'relation', entityId: relation.id ?? '', code: 'RELATION_ENTITY_MISSING' })
+    }
+    if (!entitiesById.has(relation.to)) {
+      add('error', `关系「${relation.id ?? '?'}」引用了不存在的终点实体 ${relation.to}。`, { entity: 'relation', entityId: relation.id ?? '', code: 'RELATION_ENTITY_MISSING' })
+    }
+    const fromEntity = entitiesById.get(relation.from)
+    const toEntity = entitiesById.get(relation.to)
+    if (relation.fromField && fromEntity !== undefined && !(fromEntity.fields ?? []).some(field => field.id === relation.fromField)) {
+      add('error', `关系「${relation.id ?? '?'}」引用了起点实体不存在的字段 ${relation.fromField}。`, { entity: 'relation', entityId: relation.id ?? '', code: 'RELATION_FIELD_MISSING' })
+    }
+    if (relation.toField && toEntity !== undefined && !(toEntity.fields ?? []).some(field => field.id === relation.toField)) {
+      add('error', `关系「${relation.id ?? '?'}」引用了终点实体不存在的字段 ${relation.toField}。`, { entity: 'relation', entityId: relation.id ?? '', code: 'RELATION_FIELD_MISSING' })
+    }
+  }
+
   if (!Array.isArray(model.triggers) || model.triggers.length === 0) {
     add('info', '还没有声明流程触发方式（事件/定时/人工/设备）。', { entity: 'process', code: 'NO_TRIGGER' })
   }
@@ -351,6 +413,7 @@ export function evaluate(model) {
     if (documentCategories[document.category] !== undefined) documentCategories[document.category] += 1
   }
   const fieldsCount = forms.reduce((sum, form) => sum + (form.fields ?? []).length, 0)
+  const entityFieldsCount = entities.reduce((sum, entity) => sum + (entity.fields ?? []).length, 0)
 
   return {
     issues,
@@ -364,6 +427,9 @@ export function evaluate(model) {
       positions: positions.length,
       platforms: platforms.length,
       forms: forms.length,
+      entities: entities.length,
+      entityFields: entityFieldsCount,
+      relations: relations.length,
       groups: groups.length,
       fields: fieldsCount,
       rules: rulesCount,

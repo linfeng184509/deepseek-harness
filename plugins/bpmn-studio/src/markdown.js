@@ -1,8 +1,11 @@
 /**
  * Requirement document export: the human-readable counterpart of the BPMN
  * diagram, covering roles, departments, positions, platforms, forms, documents,
- * node rules, routing, and the remaining closed-loop gaps.
+ * node rules, routing, the ER model, data dictionary, and the remaining
+ * closed-loop gaps.
  */
+
+import { toErMermaid } from './er.js'
 
 const PLATFORM_KIND_LABELS = {
   'third-party': '第三方系统',
@@ -254,11 +257,52 @@ export function toRequirementMarkdown(model, report, layout) {
     lines.push('')
   }
 
-  lines.push('## 12. 交付文件', '')
+  lines.push('## 13. ER 关系与数据字典', '')
+  const entities = model.entities ?? []
+  const relations = model.relations ?? []
+  const entityById = new Map(entities.map(entity => [entity.id, entity]))
+  if (entities.length === 0) {
+    lines.push('（尚未生成 ER 模型与数据字典）', '')
+  } else {
+    const mermaid = toErMermaid(model)
+    if (mermaid !== '') lines.push('### ER 关系图', '', '```mermaid', mermaid, '```', '')
+    lines.push('### 实体关系', '')
+    if (relations.length === 0) {
+      lines.push('（尚未定义实体关系）', '')
+    } else {
+      lines.push('| 起点实体 | 终点实体 | 关系 | 起点字段 | 终点字段 | 说明 |', '| --- | --- | --- | --- | --- | --- |')
+      for (const relation of relations) {
+        const from = entityById.get(relation.from)
+        const to = entityById.get(relation.to)
+        const fromField = from?.fields?.find(field => field.id === relation.fromField)
+        const toField = to?.fields?.find(field => field.id === relation.toField)
+        lines.push(`| ${cell(from?.name ?? relation.from)} | ${cell(to?.name ?? relation.to)} | ${cell(relation.type)} | ${cell(fromField?.name)} | ${cell(toField?.name)} | ${cell(relation.description)} |`)
+      }
+      lines.push('')
+    }
+    for (const entity of entities) {
+      lines.push(`### ${entity.name}（${entity.tableName || entity.id}）`, '')
+      if (entity.description) lines.push(entity.description, '')
+      const fields = entity.fields ?? []
+      if (fields.length === 0) {
+        lines.push('（暂无字段）', '')
+        continue
+      }
+      lines.push('| 字段名 | 中文名 | 类型 | 长度 | 必填 | 键 | 默认值 | 说明 |', '| --- | --- | --- | --- | --- | --- | --- | --- |')
+      for (const field of fields) {
+        lines.push(`| ${cell(field.name)} | ${cell(field.label ?? field.name)} | ${cell(field.type)} | ${cell(field.length)} | ${field.required ? '是' : '否'} | ${field.primaryKey ? 'PK' : field.foreignKey ? 'FK' : '—'} | ${cell(field.defaultValue)} | ${cell(field.description)} |`)
+      }
+      lines.push('')
+    }
+  }
+
+  lines.push('## 14. 交付文件', '')
   lines.push(`- \`${model.id}.bpmn\`：BPMN 2.0 模型，可用 bpmn.io / Camunda Modeler 打开。`)
   lines.push(`- \`${model.id}.json\`：流程模型源数据，供插件继续维护。`)
   lines.push(`- \`${model.id}.md\`：本文档。`)
   lines.push(`- \`${model.id}.docx\`：Word 需求说明文档（含目录与页码）。`)
+  lines.push(`- \`${model.id}-er.svg\`：ER 关系图。`)
+  lines.push(`- \`${model.id}-data-dictionary.csv\`：数据字典。`)
   lines.push('')
   return lines.join('\n')
 }

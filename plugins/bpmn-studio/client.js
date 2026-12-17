@@ -16,6 +16,28 @@ window.__ModuleLoader__.load({
       downloadBpmn: 'BPMN XML',
       downloadDoc: 'Requirement doc',
       downloadWord: 'Word doc',
+      er: 'ER & dictionary',
+      erDiagram: 'ER diagram',
+      dataDictionary: 'Data dictionary',
+      noEr: 'No ER model yet. Ask the agent to analyze the forms, documents, and business objects and generate entities, fields, and relationships.',
+      downloadEr: 'ER diagram (SVG)',
+      downloadDictionary: 'Data dictionary (CSV)',
+      relations: 'Relationships',
+      noRelations: 'No relationships defined yet.',
+      entity: 'Entity',
+      tableName: 'Table',
+      fieldName: 'Field',
+      fieldLabel: 'Label',
+      fieldType: 'Type',
+      fieldLength: 'Length',
+      fieldKey: 'Key',
+      defaultValue: 'Default',
+      fromEntity: 'From',
+      toEntity: 'To',
+      relationType: 'Cardinality',
+      fromField: 'From field',
+      toField: 'To field',
+      fieldDescription: 'Description',
       running: 'Loading model…',
       error: 'The BPMN state route did not answer. Rebuild or re-enable the bundle, then refresh.',
       emptyTitle: 'No process model yet',
@@ -101,6 +123,28 @@ window.__ModuleLoader__.load({
       downloadBpmn: 'BPMN XML',
       downloadDoc: '需求文档',
       downloadWord: 'Word 文档',
+      er: 'ER 与数据字典',
+      erDiagram: 'ER 关系图',
+      dataDictionary: '数据字典',
+      noEr: '尚未生成 ER 模型。请在对话中让模型分析表单、单据和业务对象，生成实体、字段和关系。',
+      downloadEr: 'ER 图（SVG）',
+      downloadDictionary: '数据字典（CSV）',
+      relations: '实体关系',
+      noRelations: '还没有定义实体关系。',
+      entity: '实体',
+      tableName: '表名',
+      fieldName: '字段名',
+      fieldLabel: '中文名',
+      fieldType: '类型',
+      fieldLength: '长度',
+      fieldKey: '键',
+      defaultValue: '默认值',
+      fromEntity: '起点实体',
+      toEntity: '终点实体',
+      relationType: '关系',
+      fromField: '起点字段',
+      toField: '终点字段',
+      fieldDescription: '说明',
       running: '正在读取模型…',
       error: '无法读取 BPMN 状态。请确认插件已启用，然后刷新页面。',
       emptyTitle: '还没有流程模型',
@@ -782,6 +826,73 @@ window.__ModuleLoader__.load({
           }, issue.message)))))
     }
 
+    function ErView({ active, t, cwdQuery }) {
+      const model = active.model || {}
+      const entities = model.entities || []
+      const relations = model.relations || []
+      if (entities.length === 0) {
+        return h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16 } },
+          h('p', { style: { margin: 0, maxWidth: 560, fontSize: 12, lineHeight: '19px', color: 'var(--dsw-alias-label-tertiary)' } }, t('noEr')))
+      }
+      const entityById = new Map(entities.map(entity => [entity.id, entity]))
+      const table = (headers, rows) => h('div', { style: { overflowX: 'auto', marginTop: 8, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8 } },
+        h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 11, lineHeight: '18px' } },
+          h('thead', null, h('tr', null, headers.map(header => h('th', {
+            key: header,
+            style: { padding: '6px 8px', textAlign: 'left', whiteSpace: 'nowrap', fontWeight: 600, color: 'var(--dsw-alias-label-tertiary)', borderBottom: '1px solid var(--dsw-alias-border-l1)' },
+          }, header)))),
+          h('tbody', null, rows.map((row, rowIndex) => h('tr', { key: rowIndex },
+            row.map((value, cellIndex) => h('td', {
+              key: cellIndex,
+              style: { padding: '6px 8px', verticalAlign: 'top', color: 'var(--dsw-alias-label-secondary)', borderBottom: rowIndex === rows.length - 1 ? 'none' : '1px solid var(--dsw-alias-border-l1)', overflowWrap: 'anywhere' },
+            }, value)))))))
+      const svg = active.er && active.er.svg
+      return h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 16 } },
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 } },
+          h('div', { style: { flex: 1, minWidth: 160, fontSize: 14, fontWeight: 600 } }, t('erDiagram')),
+          h('a', { href: `/bpmn-studio/file?id=${encodeURIComponent(active.id)}&format=er${cwdQuery}`, download: `${active.id}-er.svg`, style: linkStyles }, t('downloadEr')),
+          h('a', { href: `/bpmn-studio/file?id=${encodeURIComponent(active.id)}&format=dictionary${cwdQuery}`, download: `${active.id}-data-dictionary.csv`, style: linkStyles }, t('downloadDictionary'))),
+        svg
+          ? h('img', {
+            src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+            alt: t('erDiagram'),
+            style: { width: '100%', height: 'auto', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8, background: '#ffffff' },
+          })
+          : null,
+        h('div', null,
+          h('div', { style: { fontSize: 14, fontWeight: 600 } }, t('relations')),
+          relations.length === 0
+            ? h('p', { style: { margin: '8px 0 0', fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' } }, t('noRelations'))
+            : table(
+              [t('fromEntity'), t('toEntity'), t('relationType'), t('fromField'), t('toField'), t('fieldDescription')],
+              relations.map(relation => {
+                const from = entityById.get(relation.from)
+                const to = entityById.get(relation.to)
+                const fromField = from?.fields?.find(field => field.id === relation.fromField)
+                const toField = to?.fields?.find(field => field.id === relation.toField)
+                return [from?.name || relation.from, to?.name || relation.to, relation.type, fromField?.name || '—', toField?.name || '—', relation.description || '—']
+              }),
+            )),
+        ...entities.map(entity => h('div', { key: entity.id },
+          h('div', { style: { fontSize: 13, fontWeight: 600 } }, `${entity.name}（${entity.tableName || entity.id}）`),
+          entity.description ? h('p', { style: { margin: '4px 0 0', fontSize: 12, lineHeight: '19px', color: 'var(--dsw-alias-label-tertiary)' } }, entity.description) : null,
+          (entity.fields || []).length === 0
+            ? h('p', { style: { margin: '8px 0 0', fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' } }, t('noFields'))
+            : table(
+              [t('fieldName'), t('fieldLabel'), t('fieldType'), t('fieldLength'), t('required'), t('fieldKey'), t('defaultValue'), t('fieldDescription')],
+              (entity.fields || []).map(field => [
+                field.name,
+                field.label || field.name,
+                field.type,
+                field.length || '—',
+                field.required ? '✓' : '—',
+                field.primaryKey ? 'PK' : field.foreignKey ? 'FK' : '—',
+                field.defaultValue || '—',
+                field.description || '—',
+              ]),
+            ))))
+    }
+
     function SummaryBlock({ active, t }) {
       const stats = active.stats || {}
       const platforms = active.model.platforms || []
@@ -800,7 +911,7 @@ window.__ModuleLoader__.load({
           `${platform.name} · ${t(PLATFORM_KIND_KEYS[platform.kind] || 'platformOther')}`))),
         h(RailSection, { title: t('selectNode') },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 } },
-            [['roles', stats.roles], ['departments', stats.departments], ['positions', stats.positions], ['platforms', stats.platforms], ['forms', stats.forms], ['nodes', stats.nodes], ['flows', stats.flows], ['groups', stats.groups], ['documents', stats.documents]].map(([key, value]) => h('div', {
+            [['roles', stats.roles], ['departments', stats.departments], ['positions', stats.positions], ['platforms', stats.platforms], ['forms', stats.forms], ['nodes', stats.nodes], ['flows', stats.flows], ['groups', stats.groups], ['documents', stats.documents], ['entity', stats.entities], ['relations', stats.relations]].map(([key, value]) => h('div', {
               key,
               style: { padding: '8px 10px', borderRadius: 8, background: 'var(--dsw-alias-bg-layer-2)', border: '1px solid var(--dsw-alias-border-l1)' },
             },
@@ -932,7 +1043,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { flex: 1, minHeight: 0, display: 'flex' } },
           h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' } },
             h('div', { style: { flex: 'none', display: 'flex', alignItems: 'center', gap: 6, padding: '8px 12px', borderBottom: '1px solid var(--dsw-alias-border-l1)' } },
-              ['diagram', 'gaps'].map(key => h('button', {
+              ['diagram', 'er', 'gaps'].map(key => h('button', {
                 key,
                 type: 'button',
                 onClick: () => setTab(key),
@@ -947,7 +1058,7 @@ window.__ModuleLoader__.load({
                   fontWeight: tab === key ? 600 : 400,
                   cursor: 'pointer',
                 },
-              }, key === 'diagram' ? t('diagram') : `${t('gaps')} (${(active.issues || []).length})`)),
+              }, key === 'diagram' ? t('diagram') : key === 'er' ? t('er') : `${t('gaps')} (${(active.issues || []).length})`)),
               h('span', { style: { flex: 1 } }),
               tab === 'diagram' ? h('div', { style: { display: 'flex', gap: 4 } },
                 h(ToolbarButton, { label: t('fullscreen'), onClick: () => setFullscreen(true) }),
@@ -956,8 +1067,10 @@ window.__ModuleLoader__.load({
                 h(ToolbarButton, { label: '+', title: t('zoomIn'), onClick: () => setZoom(value => Math.min(1.6, Math.round((value + 0.1) * 10) / 10)) })) : null),
             tab === 'diagram'
               ? h(DiagramViewport, { active, selectedId: selected, onSelect: selectNode, t, zoom })
-              : h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', background: 'var(--dsw-alias-bg-base)' } },
-                h('div', { style: { padding: 16, maxWidth: 760 } }, h(GapList, { active, onSelect: selectNode, t })))),
+              : tab === 'er'
+                ? h(ErView, { active, t, cwdQuery })
+                : h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', background: 'var(--dsw-alias-bg-base)' } },
+                  h('div', { style: { padding: 16, maxWidth: 760 } }, h(GapList, { active, onSelect: selectNode, t })))),
           wide || selected
             ? h('aside', {
               style: {
@@ -984,7 +1097,7 @@ window.__ModuleLoader__.load({
                 h(RailSection, { title: `${t('next')} (${(active.issues || []).length})` }, h(GapList, { active, onSelect: selectNode, t })),
                 h(RailSection, { title: t('files') },
                   h('div', { style: { fontSize: 11, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' } },
-                    `${active.id}.bpmn · ${active.id}.md · ${active.id}.docx · ${active.id}.json`))))
+                    `${active.id}.bpmn · ${active.id}.md · ${active.id}.docx · ${active.id}-er.svg · ${active.id}-data-dictionary.csv · ${active.id}.json`))))
             : null),
         fullscreen
           ? h('div', {

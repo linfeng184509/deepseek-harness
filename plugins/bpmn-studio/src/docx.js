@@ -12,6 +12,7 @@ import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { toDiagramSvg } from './diagram.js'
+import { toErSvg } from './er.js'
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -184,7 +185,7 @@ function sectionBreak(orientation, options = {}) {
   return `<w:p><w:pPr>${sectionProperties(orientation, options)}</w:pPr></w:p>`
 }
 
-function diagramParagraph(diagram) {
+function diagramParagraph(diagram, options = {}) {
   const contentWidth = 16838 - 1440 * 2
   const contentHeight = 11906 - 1440 * 2 - 1200
   const naturalWidth = diagram.width * 15
@@ -192,10 +193,14 @@ function diagramParagraph(diagram) {
   const scale = Math.min(contentWidth / naturalWidth, contentHeight / naturalHeight)
   const cx = Math.round(naturalWidth * scale * 635)
   const cy = Math.round(naturalHeight * scale * 635)
-  return `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="120" w:after="120"/></w:pPr><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="1" name="业务流程图" descr="业务流程图"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="diagram.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId5"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId6"/></a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
+  const id = options.id ?? 1
+  const name = escapeXml(options.name ?? '业务流程图')
+  const pngRel = options.pngRel ?? 'rId5'
+  const svgRel = options.svgRel ?? 'rId6'
+  return `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="120" w:after="120"/></w:pPr><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="${id}" name="${name}" descr="${name}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="${name}.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${pngRel}"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="${svgRel}"/></a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
 }
 
-function documentXml(model, report, layout, diagram) {
+function documentXml(model, report, layout, diagram, erDiagram) {
   const roles = model.roles ?? []
   const departments = model.departments ?? []
   const positions = model.positions ?? []
@@ -204,12 +209,15 @@ function documentXml(model, report, layout, diagram) {
   const nodes = model.nodes ?? []
   const flows = model.flows ?? []
   const groups = model.groups ?? []
+  const entities = model.entities ?? []
+  const relations = model.relations ?? []
   const roleById = new Map(roles.map(role => [role.id, role]))
   const departmentById = new Map(departments.map(department => [department.id, department]))
   const positionById = new Map(positions.map(position => [position.id, position]))
   const platformById = new Map(platforms.map(platform => [platform.id, platform]))
   const formById = new Map(forms.map(form => [form.id, form]))
   const nodeById = new Map(nodes.map(node => [node.id, node]))
+  const entityById = new Map(entities.map(entity => [entity.id, entity]))
   const rankById = new Map((layout.nodes ?? []).map(node => [node.id, node.rank]))
   const ordered = [...nodes].sort((a, b) => (rankById.get(a.id) ?? 0) - (rankById.get(b.id) ?? 0) || String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'))
 
@@ -233,6 +241,12 @@ function documentXml(model, report, layout, diagram) {
   parts.push(heading('业务流程总览', 1))
   parts.push(diagramParagraph(diagram))
   parts.push(paragraph('图 1 业务流程图（泳道按部门/职位/角色分列，颜色表示平台）', { style: 'Caption' }))
+  if (erDiagram !== undefined) {
+    parts.push(pageBreak())
+    parts.push(heading('ER 关系图', 1))
+    parts.push(diagramParagraph(erDiagram, { id: 2, name: 'ER 关系图', pngRel: 'rId7', svgRel: 'rId8' }))
+    parts.push(paragraph('图 2 ER 关系图（实体、字段、主键与关系基数）', { style: 'Caption' }))
+  }
   parts.push(sectionBreak('landscape', { headerFooter: true }))
 
   parts.push(heading('文档说明', 1))
@@ -464,11 +478,65 @@ function documentXml(model, report, layout, diagram) {
     }
   }
 
-  parts.push(heading('12. 交付文件', 1))
+  parts.push(heading('13. ER 关系与数据字典', 1))
+  if (entities.length === 0) {
+    parts.push(paragraph('（尚未生成 ER 模型与数据字典）', { style: 'Normal' }))
+  } else {
+    parts.push(heading('实体关系', 2))
+    if (relations.length === 0) {
+      parts.push(paragraph('（尚未定义实体关系）', { style: 'Normal' }))
+    } else {
+      parts.push(table(
+        ['起点实体', '终点实体', '关系', '起点字段', '终点字段', '说明'],
+        relations.map(relation => {
+          const from = entityById.get(relation.from)
+          const to = entityById.get(relation.to)
+          const fromField = from?.fields?.find(field => field.id === relation.fromField)
+          const toField = to?.fields?.find(field => field.id === relation.toField)
+          return [
+            from?.name ?? relation.from,
+            to?.name ?? relation.to,
+            relation.type,
+            fromField?.name ?? '—',
+            toField?.name ?? '—',
+            relation.description || '—',
+          ]
+        }),
+        [18, 18, 8, 12, 12, 32],
+      ))
+    }
+    for (const entity of entities) {
+      parts.push(heading(`${entity.name}（${entity.tableName || entity.id}）`, 2))
+      if (entity.description) parts.push(paragraph(entity.description, { style: 'Normal' }))
+      const fields = entity.fields ?? []
+      if (fields.length === 0) {
+        parts.push(paragraph('（暂无字段）', { style: 'Normal' }))
+        continue
+      }
+      parts.push(table(
+        ['字段名', '中文名', '类型', '长度', '必填', '键', '默认值', '说明'],
+        fields.map(field => [
+          field.name,
+          field.label ?? field.name,
+          field.type,
+          field.length || '—',
+          field.required ? '是' : '否',
+          field.primaryKey ? 'PK' : field.foreignKey ? 'FK' : '—',
+          field.defaultValue || '—',
+          field.description || '—',
+        ]),
+        [16, 16, 10, 8, 7, 7, 12, 24],
+      ))
+    }
+  }
+
+  parts.push(heading('14. 交付文件', 1))
   parts.push(bullet(`${model.id}.bpmn：BPMN 2.0 模型，可用 bpmn.io / Camunda Modeler 打开。`))
   parts.push(bullet(`${model.id}.json：流程模型源数据，供插件继续维护。`))
   parts.push(bullet(`${model.id}.md：Markdown 需求说明文档。`))
   parts.push(bullet(`${model.id}.docx：Word 需求说明文档（含目录与页码）。`))
+  parts.push(bullet(`${model.id}-er.svg：ER 关系图。`))
+  parts.push(bullet(`${model.id}-data-dictionary.csv：数据字典。`))
 
   return `${XML_HEAD}<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}"><w:body>${parts.join('')}${sectionProperties('portrait')}</w:body></w:document>`
 }
@@ -512,8 +580,11 @@ function rootRelsXml() {
   return `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>`
 }
 
-function documentRelsXml() {
-  return `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/diagram.png"/><Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/diagram.svg"/></Relationships>`
+function documentRelsXml(hasEr = false) {
+  const erRels = hasEr
+    ? '<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/er.png"/><Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/er.svg"/>'
+    : ''
+  return `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/diagram.png"/><Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/diagram.svg"/>${erRels}</Relationships>`
 }
 
 function coreXml(model) {
@@ -660,8 +731,7 @@ function fallbackPng() {
   ])
 }
 
-async function renderDiagramImage(model, layout) {
-  const diagram = toDiagramSvg(model, layout)
+async function renderSvgImage(diagram) {
   const sharp = loadSharp()
   if (sharp !== undefined) {
     try {
@@ -674,28 +744,39 @@ async function renderDiagramImage(model, layout) {
   return { svg: Buffer.from(diagram.svg), png: fallbackPng(), width: diagram.width, height: diagram.height }
 }
 
+async function renderDiagramImage(model, layout) {
+  return renderSvgImage(toDiagramSvg(model, layout))
+}
+
 /**
  * Render the requirement document as a Word .docx archive.
  * @param model - normalized process document.
  * @param report - value from `evaluate(model)`.
  * @param layout - geometry from `computeLayout(model)`.
+ * @param erDiagram - optional value from `toErSvg(model)`.
  * @returns the .docx bytes.
  */
-export async function toWordDocument(model, report, layout) {
+export async function toWordDocument(model, report, layout, erDiagram) {
   const diagram = await renderDiagramImage(model, layout)
+  const hasEr = (model.entities ?? []).length > 0
+  const erImage = hasEr ? await renderSvgImage(erDiagram ?? toErSvg(model)) : undefined
   const files = [
     { name: '[Content_Types].xml', data: contentTypesXml() },
     { name: '_rels/.rels', data: rootRelsXml() },
     { name: 'docProps/core.xml', data: coreXml(model) },
     { name: 'docProps/app.xml', data: appXml() },
-    { name: 'word/document.xml', data: documentXml(model, report, layout, diagram) },
+    { name: 'word/document.xml', data: documentXml(model, report, layout, diagram, erImage) },
     { name: 'word/styles.xml', data: stylesXml() },
     { name: 'word/settings.xml', data: settingsXml() },
     { name: 'word/footer1.xml', data: footerXml() },
     { name: 'word/header1.xml', data: headerXml(model) },
     { name: 'word/media/diagram.png', data: diagram.png },
     { name: 'word/media/diagram.svg', data: diagram.svg },
-    { name: 'word/_rels/document.xml.rels', data: documentRelsXml() },
+    ...(erImage === undefined ? [] : [
+      { name: 'word/media/er.png', data: erImage.png },
+      { name: 'word/media/er.svg', data: erImage.svg },
+    ]),
+    { name: 'word/_rels/document.xml.rels', data: documentRelsXml(hasEr) },
   ]
   return zip(files)
 }

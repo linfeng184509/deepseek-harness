@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Model business scenarios as BPMN with department positions, roles, platforms, forms, node rules, and documents; export BPMN 2.0 XML plus requirement Markdown and Word documents.",
+  "description": "Model business scenarios as BPMN with department positions, roles, platforms, forms, node rules, and documents; analyze ER entities and relationships; export BPMN 2.0 XML, requirement Markdown, Word documents, an ER diagram, and a data dictionary.",
   "engines": {
     "dsh": ">=0.3.0-rc.1"
   },

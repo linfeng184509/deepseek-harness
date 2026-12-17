@@ -8,7 +8,7 @@
  * roles they will use.
  */
 
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 export const NODE_KINDS = ['start', 'task', 'decision', 'parallel', 'timer', 'message', 'subprocess', 'end']
 export const PLATFORM_KINDS = [
@@ -32,6 +32,11 @@ export const DOCUMENT_CATEGORIES = ['management', 'operation', 'financial', 'oth
 export const AUTOMATION = ['manual', 'semi-auto', 'auto', 'rpa', 'batch']
 export const GROUP_KINDS = ['phase', 'subprocess', 'loop', 'exception', 'parallel', 'optional']
 export const TRIGGER_KINDS = ['event', 'schedule', 'manual', 'api', 'message', 'device', 'other']
+export const DATA_TYPES = [
+  'string', 'text', 'integer', 'decimal', 'number', 'boolean', 'date', 'datetime',
+  'enum', 'reference', 'file', 'json', 'other',
+]
+export const RELATION_TYPES = ['1:1', '1:N', 'N:1', 'N:M']
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const LIMITS = { name: 80, description: 2000, notes: 600, rule: 600, field: 200, duty: 400 }
@@ -127,6 +132,7 @@ function allEntities(model) {
   const list = [
     ...model.triggers, ...model.roles, ...model.departments, ...model.positions,
     ...model.platforms, ...model.forms, ...model.nodes, ...model.flows, ...model.groups,
+    ...model.entities, ...model.relations,
   ]
   for (const form of model.forms) for (const field of form.fields ?? []) list.push(field)
   for (const node of model.nodes) {
@@ -136,6 +142,7 @@ function allEntities(model) {
       for (const field of document.fields ?? []) list.push(field)
     }
   }
+  for (const entity of model.entities) for (const field of entity.fields ?? []) list.push(field)
   return list
 }
 
@@ -194,6 +201,51 @@ function normalizeDocument(input, index, prefix) {
   }
 }
 
+function relationType(value) {
+  const raw = String(value ?? '').trim().toLowerCase().replace(/\s+/g, '')
+  const aliases = {
+    '1:1': '1:1', '1-1': '1:1', 'one-to-one': '1:1',
+    '1:n': '1:N', '1-n': '1:N', 'one-to-many': '1:N',
+    'n:1': 'N:1', 'n-1': 'N:1', 'many-to-one': 'N:1',
+    'n:m': 'N:M', 'n-m': 'N:M', 'many-to-many': 'N:M',
+  }
+  const mapped = aliases[raw]
+  if (mapped === undefined) {
+    fail(`relation type must be one of ${RELATION_TYPES.join(', ')} (received ${JSON.stringify(value)})`)
+  }
+  return mapped
+}
+
+function normalizeErField(input, index, prefix) {
+  const where = `${prefix}[${index}]`
+  const name = requiredText(input.name, LIMITS.name, `${where}.name`)
+  return {
+    id: optionalId(input.id, `${where}.id`),
+    name,
+    label: text(input.label, LIMITS.name, `${where}.label`) ?? name,
+    type: enumValue(input.type, DATA_TYPES, `${where}.type`),
+    length: text(input.length, LIMITS.field, `${where}.length`) ?? '',
+    required: input.required === undefined ? false : Boolean(input.required),
+    primaryKey: input.primaryKey === undefined ? false : Boolean(input.primaryKey),
+    foreignKey: input.foreignKey === undefined ? false : Boolean(input.foreignKey),
+    defaultValue: text(input.defaultValue, LIMITS.field, `${where}.defaultValue`) ?? '',
+    description: text(input.description, LIMITS.rule, `${where}.description`) ?? '',
+  }
+}
+
+function normalizeRelation(input, index, prefix) {
+  const where = `${prefix}[${index}]`
+  return {
+    id: optionalId(input.id, `${where}.id`),
+    from: id(input.from, `${where}.from`),
+    to: id(input.to, `${where}.to`),
+    type: input.type === undefined ? '1:N' : relationType(input.type),
+    fromField: optionalId(input.fromField, `${where}.fromField`),
+    toField: optionalId(input.toField, `${where}.toField`),
+    description: text(input.description, LIMITS.rule, `${where}.description`) ?? '',
+  }
+}
+
 function blankModel(idValue, name) {
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -212,6 +264,8 @@ function blankModel(idValue, name) {
     nodes: [],
     flows: [],
     groups: [],
+    entities: [],
+    relations: [],
     counters: {},
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -243,7 +297,7 @@ export function normalizeModel(raw) {
   model.createdAt = typeof raw.createdAt === 'string' ? raw.createdAt : model.createdAt
   model.updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : model.updatedAt
   model.counters = raw.counters !== null && typeof raw.counters === 'object' ? { ...raw.counters } : {}
-  for (const key of ['triggers', 'roles', 'forms', 'flows', 'groups']) {
+  for (const key of ['triggers', 'roles', 'forms', 'flows', 'groups', 'entities', 'relations']) {
     if (!Array.isArray(raw[key])) continue
     model[key] = raw[key]
   }
@@ -394,6 +448,8 @@ const DEFAULTS = {
   node: { kind: 'task', description: '', sla: '', inputs: [], outputs: [], rules: [], documents: [] },
   flow: { condition: '', label: '', isDefault: false },
   group: { kind: 'phase', nodeIds: [], notes: '' },
+  entity: { tableName: '', description: '', source: '', fields: [] },
+  relation: { type: '1:N', fromField: '', toField: '', description: '' },
 }
 
 function merge(list, idValue, patch) {
@@ -418,7 +474,7 @@ function normalizeGroup(input, index) {
 
 const REMOVABLE = [
   'trigger', 'role', 'department', 'position', 'platform', 'form', 'field',
-  'node', 'flow', 'group', 'document', 'document-field',
+  'node', 'flow', 'group', 'document', 'document-field', 'entity', 'entity-field', 'relation',
 ]
 
 /**
@@ -529,6 +585,50 @@ export function applyOps(model, ops) {
         } else {
           Object.assign(existing, field, { id: existing.id })
         }
+        break
+      }
+      case 'upsert-entity': {
+        const idValue = optionalId(rawOp.id, `${where}.id`)
+        const existing = idValue === undefined ? undefined : byId(model.entities, idValue)
+        const fields = Array.isArray(rawOp.fields)
+          ? rawOp.fields.map((field, i) => normalizeErField(field, i, `${where}.fields`))
+          : existing?.fields ?? []
+        const incoming = {
+          id: idValue,
+          name: requiredText(rawOp.name, LIMITS.name, `${where}.name`),
+          tableName: text(rawOp.tableName, LIMITS.name, `${where}.tableName`),
+          description: text(rawOp.description, LIMITS.description, `${where}.description`),
+          source: text(rawOp.source, LIMITS.field, `${where}.source`),
+          fields,
+        }
+        const saved = upsert(model.entities, incoming, 'entity', model)
+        for (const field of saved.fields) if (field.id === undefined) field.id = nextId(model, 'er-field')
+        break
+      }
+      case 'upsert-entity-field': {
+        const entityId = id(rawOp.entity, `${where}.entity`)
+        const entity = byId(model.entities, entityId)
+        if (entity === undefined) fail(`${where}.entity: entity ${entityId} does not exist`)
+        entity.fields = entity.fields ?? []
+        const field = normalizeErField(rawOp.field ?? {}, 0, `${where}.field`)
+        const existing = field.id === undefined
+          ? entity.fields.find(entry => entry.name === field.name)
+          : byId(entity.fields, field.id)
+        if (existing === undefined) {
+          field.id = field.id ?? nextId(model, 'er-field')
+          entity.fields.push(field)
+        } else {
+          Object.assign(existing, field, { id: existing.id })
+        }
+        break
+      }
+      case 'upsert-relation': {
+        const incoming = normalizeRelation(rawOp, index, 'ops')
+        if (incoming.from === incoming.to) fail(`${where}: a relation cannot connect an entity to itself`)
+        const existing = incoming.id === undefined
+          ? model.relations.find(relation => relation.from === incoming.from && relation.to === incoming.to && relation.type === incoming.type)
+          : byId(model.relations, incoming.id)
+        upsert(model.relations, { ...incoming, id: existing?.id ?? incoming.id }, 'relation', model)
         break
       }
       case 'upsert-node': {
@@ -659,6 +759,33 @@ export function applyOps(model, ops) {
           const kept = fields.filter(field => field.id !== target)
           if (kept.length === fields.length) fail(`${where}: field ${target} does not exist on document ${documentId}`)
           document.fields = kept
+          break
+        }
+        if (entity === 'entity') {
+          const before = model.entities.length
+          model.entities = model.entities.filter(entry => entry.id !== target)
+          if (model.entities.length === before) fail(`${where}: entity ${target} does not exist`)
+          model.relations = model.relations.filter(relation => relation.from !== target && relation.to !== target)
+          break
+        }
+        if (entity === 'entity-field') {
+          const entityId = id(rawOp.owner ?? rawOp.entityId, `${where}.owner`)
+          const owner = byId(model.entities, entityId)
+          if (owner === undefined) fail(`${where}.owner: entity ${entityId} does not exist`)
+          const fields = owner.fields ?? []
+          const kept = fields.filter(field => field.id !== target)
+          if (kept.length === fields.length) fail(`${where}: field ${target} does not exist on entity ${entityId}`)
+          owner.fields = kept
+          for (const relation of model.relations) {
+            if (relation.from === entityId && relation.fromField === target) relation.fromField = undefined
+            if (relation.to === entityId && relation.toField === target) relation.toField = undefined
+          }
+          break
+        }
+        if (entity === 'relation') {
+          const before = model.relations.length
+          model.relations = model.relations.filter(entry => entry.id !== target)
+          if (model.relations.length === before) fail(`${where}: relation ${target} does not exist`)
           break
         }
         const list = {

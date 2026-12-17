@@ -113,12 +113,17 @@ try {
       { op: 'upsert-node', id: 'e', name: '结束', kind: 'end', platform: 'pc', position: 'pos-ops' },
       { op: 'upsert-flow', from: 's', to: 't' },
       { op: 'upsert-flow', from: 't', to: 'e' },
+      { op: 'upsert-entity', id: 'request', name: '处理请求', tableName: 'request', fields: [{ id: 'request-id', name: 'id', label: '请求ID', type: 'string', primaryKey: true, description: '唯一标识' }, { id: 'request-result', name: 'result', label: '处理结果', type: 'string', description: '处理结论' }] },
+      { op: 'upsert-entity', id: 'request-item', name: '请求明细', tableName: 'request_item', fields: [{ id: 'item-id', name: 'id', label: '明细ID', type: 'string', primaryKey: true, description: '唯一标识' }, { id: 'item-request-id', name: 'request_id', label: '请求ID', type: 'reference', foreignKey: true, description: '关联请求' }] },
+      { op: 'upsert-relation', id: 'request-items', from: 'request', to: 'request-item', type: '1:N', fromField: 'request-id', toField: 'item-request-id', description: '一个请求包含多条明细' },
     ],
   }, exec)
   assert.equal(value.closed, true)
   assert.equal(value.stats.errors, 0)
   assert.ok(value.files.bpmn.endsWith('host-check.bpmn'))
   assert.ok(value.files.docx.endsWith('host-check.docx'))
+  assert.ok(value.files.er.endsWith('host-check-er.svg'))
+  assert.ok(value.files.dictionary.endsWith('host-check-data-dictionary.csv'))
   assert.ok(path.resolve(value.files.bpmn).startsWith(path.resolve(dir)))
   const rendered = edit.output.render({ process: 'host-check' }, value)[0].text
   assert.match(rendered, /coverage/)
@@ -133,6 +138,8 @@ try {
   assert.match(summary.text, /coverage 9\d%/)
   assert.match(summary.text, /Documents: 1/)
   assert.match(summary.text, /document-fields 1/)
+  assert.match(summary.text, /Entities: request=处理请求\(request, 2 fields\)/)
+  assert.match(summary.text, /Relations: request-items=request->request-item \[1:N\]/)
   assert.match(summary.text, /Departments: dept-ops=运营部/)
   assert.match(summary.text, /Positions: pos-ops=运营专员\[dept-ops\/ops\]/)
   assert.match(summary.text, /Platforms: pc=PC 浏览器\[pc-browser\]/)
@@ -185,6 +192,9 @@ try {
   assert.equal(JSON.parse(selectedState.body).active.id, 'host-check')
   assert.equal(JSON.parse(selectedState.body).active.stats.documents, 1)
   assert.equal(JSON.parse(selectedState.body).active.stats.documentFields, 1)
+  assert.equal(JSON.parse(selectedState.body).active.stats.entities, 2)
+  assert.equal(JSON.parse(selectedState.body).active.stats.relations, 1)
+  assert.ok(JSON.parse(selectedState.body).active.er.svg.startsWith('<svg'))
   const cwdState = await callState(`/bpmn-studio/state?cwd=${encodeURIComponent(dir)}`)
   assert.equal(cwdState.status, 200)
   assert.equal(JSON.parse(cwdState.body).active.id, 'host-check')
@@ -194,6 +204,12 @@ try {
   assert.equal(docxFile.status, 200)
   assert.ok(Buffer.isBuffer(docxFile.body))
   assert.equal(docxFile.body.subarray(0, 2).toString(), 'PK')
+  const erFile = await callFile(`/bpmn-studio/file?id=host-check&format=er&cwd=${encodeURIComponent(dir)}`)
+  assert.equal(erFile.status, 200)
+  assert.ok(String(erFile.body).startsWith('<svg'))
+  const dictionaryFile = await callFile(`/bpmn-studio/file?id=host-check&format=dictionary&cwd=${encodeURIComponent(dir)}`)
+  assert.equal(dictionaryFile.status, 200)
+  assert.ok(String(dictionaryFile.body).includes('request_item'))
 
   // Omitted fields survive a targeted update.
   const updated = await edit.execute({

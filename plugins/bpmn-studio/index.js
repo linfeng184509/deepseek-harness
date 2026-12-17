@@ -12,6 +12,7 @@ import { computeLayout } from './src/layout.js'
 import { toBpmnXml } from './src/bpmn.js'
 import { toRequirementMarkdown } from './src/markdown.js'
 import { toWordDocument } from './src/docx.js'
+import { toDataDictionaryCsv, toErSvg } from './src/er.js'
 import { editModel, normalizeModel } from './src/model.js'
 import { evaluate } from './src/validate.js'
 
@@ -22,12 +23,12 @@ export const inject = ['tools']
 const OPS = [
   'set-process', 'upsert-role', 'upsert-department', 'upsert-position', 'upsert-platform',
   'upsert-form', 'upsert-form-field', 'upsert-node', 'upsert-document', 'upsert-document-field',
-  'upsert-flow', 'upsert-group', 'remove',
+  'upsert-flow', 'upsert-group', 'upsert-entity', 'upsert-entity-field', 'upsert-relation', 'remove',
 ]
 
 const GUIDANCE = `## BPMN requirement modeling
 
-Use \`bpmn_edit\` to create or update one business process model and \`bpmn_inspect\` to read it back. The model is exported to the workspace after every edit as \`BPMN 2.0 XML\` (\`<id>.bpmn\`), source JSON, and a requirement document (\`<id>.md\`) in the \`bpmn/\` directory. The user sees the diagram, open gaps, and downloads in the **BPMN** panel of the left sidebar.
+Use \`bpmn_edit\` to create or update one business process model and \`bpmn_inspect\` to read it back. The model is exported to the workspace after every edit as \`BPMN 2.0 XML\` (\`<id>.bpmn\`), source JSON, a requirement document (\`<id>.md\`), a Word document (\`<id>.docx\`), an ER diagram (\`<id>-er.svg\`), and a data dictionary (\`<id>-data-dictionary.csv\`) in the \`bpmn/\` directory. The user sees the diagram, ER model, data dictionary, open gaps, and downloads in the **BPMN** panel of the left sidebar.
 
 ### One scenario, one diagram
 
@@ -57,6 +58,17 @@ A business scenario is one process document in which several department position
 8. After a batch of edits call \`bpmn_inspect\`; fix \`error\` findings first, then raise remaining \`warning\`/\`info\` findings to the user as open questions. Do not paste the whole JSON model into chat; summarize and ask.
 9. When the user switches to another business scenario, create or open that scenario by its own process id; do not append it to the current diagram.
 
+### ER model and data dictionary
+
+After the forms and documents are modeled, analyze the business objects and generate an ER model with \`bpmn_edit\`; the data dictionary is derived from the entity fields. Do not leave the ER model empty when the scenario has business data.
+
+- \`upsert-entity {id?, name, tableName?, description?, source?, fields?:[{id?, name, label, type, length?, required?, primaryKey?, foreignKey?, defaultValue?, description?}]}\`
+- \`upsert-entity-field {entity, field:{id?, name, label, type, ...}}\`
+- \`upsert-relation {id?, from, to, type, fromField?, toField?, description?}\`
+- Field types: string, text, integer, decimal, number, boolean, date, datetime, enum, reference, file, json, other.
+- Relation types: 1:1, 1:N, N:1, N:M.
+- Derive entities from the forms, documents, and business objects; do not invent unrelated tables. Use stable ASCII table and field names, Chinese labels, and a description for every field. Mark primary keys and foreign keys, and connect every entity with a relationship. Use \`fromField\` and \`toField\` as field ids when a relationship depends on specific fields.
+
 ### Vocabulary
 
 - Node kinds: start, task, decision, parallel, timer, message, subprocess, end.
@@ -78,6 +90,7 @@ A business scenario is one process document in which several department position
 - Give every document its printed fields with a type and required flag; document fields use the same field types and sources as forms.
 - Every decision gateway needs at least two outgoing flows; give each condition and mark exactly one \`isDefault: true\`.
 - Use \`upsert-group\` for phases, subprocesses, loops, and exception regions.
+- Give every entity at least one primary key, fields with data types and descriptions, and relationships that match the business cardinality.
 - When the user changes a requirement, update the model immediately; do not keep a second description in chat.`
 
 function sessionCwd(ctx, exec) {
@@ -104,7 +117,7 @@ function issueLines(report, limit = 10) {
 
 function summaryText(model, report) {
   const status = report.closed ? 'closed loop' : 'not closed yet'
-  return `${model.name} (${model.id}) | coverage ${report.coverage}% | ${status} | nodes ${report.stats.nodes} | flows ${report.stats.flows} | documents ${report.stats.documents} | document-fields ${report.stats.documentFields} | errors ${report.stats.errors} | warnings ${report.stats.warnings}`
+  return `${model.name} (${model.id}) | coverage ${report.coverage}% | ${status} | nodes ${report.stats.nodes} | flows ${report.stats.flows} | documents ${report.stats.documents} | document-fields ${report.stats.documentFields} | entities ${report.stats.entities} | relations ${report.stats.relations} | errors ${report.stats.errors} | warnings ${report.stats.warnings}`
 }
 
 function describeNode(model, node) {
@@ -157,8 +170,10 @@ async function editProcess(ctx, cwd, config, processId, ops, store) {
   const layout = computeLayout(model)
   const xml = toBpmnXml(model, layout)
   const markdown = toRequirementMarkdown(model, report, layout)
-  const docx = await toWordDocument(model, report, layout)
-  const files = await writeArtifacts(dir, model, xml, markdown, docx)
+  const er = toErSvg(model)
+  const dictionary = toDataDictionaryCsv(model)
+  const docx = await toWordDocument(model, report, layout, er)
+  const files = await writeArtifacts(dir, model, xml, markdown, docx, er.svg, dictionary)
   const value = {
     process: model.id,
     name: model.name,
@@ -178,6 +193,8 @@ function filesFor(dir, id) {
     bpmn: path.join(dir, `${id}.bpmn`),
     markdown: path.join(dir, `${id}.md`),
     docx: path.join(dir, `${id}.docx`),
+    er: path.join(dir, `${id}-er.svg`),
+    dictionary: path.join(dir, `${id}-data-dictionary.csv`),
   }
 }
 
@@ -187,7 +204,8 @@ async function loadScenario(dir, id) {
   const model = normalizeModel(raw)
   const report = evaluate(model)
   const layout = computeLayout(model)
-  return { id, model, report, layout, updatedAt: model.updatedAt, files: filesFor(dir, id) }
+  const er = toErSvg(model)
+  return { id, model, report, layout, er, updatedAt: model.updatedAt, files: filesFor(dir, id) }
 }
 
 /**
@@ -229,6 +247,7 @@ async function readState(store, dir, requestedId) {
       updatedAt: entry.updatedAt,
       model: entry.model,
       layout: entry.layout,
+      er: entry.er,
       issues: entry.report.issues,
       stats: entry.report.stats,
       coverage: entry.report.coverage,
@@ -325,6 +344,8 @@ function registerFileRoute(webCtx, store, resolveDir) {
         md: ['text/markdown; charset=utf-8', `${id}.md`],
         json: ['application/json; charset=utf-8', `${id}.json`],
         docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', `${id}.docx`],
+        er: ['image/svg+xml; charset=utf-8', `${id}-er.svg`],
+        dictionary: ['text/csv; charset=utf-8', `${id}-data-dictionary.csv`],
       }
       const entry = types[format]
       if (entry === undefined) {
@@ -332,7 +353,7 @@ function registerFileRoute(webCtx, store, resolveDir) {
         return
       }
       try {
-        const file = path.join(dir, `${id}.${format}`)
+        const file = path.join(dir, entry[1])
         if (format === 'docx') binaryResponse(res, await fsp.readFile(file), entry[0], entry[1])
         else textResponse(res, await fsp.readFile(file, 'utf8'), entry[0], entry[1])
       } catch {
@@ -399,7 +420,11 @@ export function apply(ctx, config) {
       'upsert-document-field {node, document, field:{label,type,required?,source?,rules?,options?}};',
       'upsert-flow {id?, from, to, condition?, label?, isDefault?};',
       'upsert-group {id?, name, kind, nodeIds, notes?};',
-      'remove {entity, id} where entity is trigger|role|department|position|platform|form|field|node|flow|group|document|document-field (field also needs `form`; document also needs `node`; document-field also needs `node` and `document`).',
+      'upsert-entity {id?, name, tableName?, description?, source?, fields?:[{id?, name, label, type, length?, required?, primaryKey?, foreignKey?, defaultValue?, description?}]};',
+      'upsert-entity-field {entity, field:{id?, name, label, type, ...}};',
+      'upsert-relation {id?, from, to, type, fromField?, toField?, description?};',
+      'remove {entity, id} where entity is trigger|role|department|position|platform|form|field|node|flow|group|document|document-field|entity|entity-field|relation (field also needs `form`; document also needs `node`; document-field also needs `node` and `document`; entity-field also needs `owner`).',
+      'Use upsert-entity, upsert-entity-field, and upsert-relation to analyze business objects and generate the ER model and data dictionary.',
       'Existing fields are preserved when omitted. The call returns coverage, closed-loop status, findings, and the written files.',
     ].join(' '),
     parameters: {
@@ -437,6 +462,7 @@ export function apply(ctx, config) {
       render: (args, value) => {
         const report = value
         const lines = [`${report.name ?? report.process} | coverage ${report.coverage}% | ${report.closed ? 'closed loop' : 'not closed'}`]
+        if (report.stats !== undefined) lines.push(`Entities: ${report.stats.entities ?? 0} | relations: ${report.stats.relations ?? 0}`)
         lines.push(`Files: ${Object.values(report.files ?? {}).join(' | ')}`)
         if ((report.issues ?? []).length > 0) lines.push('Findings:', issueLines(value, 12))
         return [{ type: 'text', text: lines.join('\n') }]
@@ -459,7 +485,7 @@ export function apply(ctx, config) {
   const inspectTool = {
     name: 'bpmn_inspect',
     description: [
-      'Read one business scenario model: summary with coverage and closed-loop findings, one node in detail, or the raw JSON model.',
+      'Read one business scenario model: summary with coverage, closed-loop findings, entities, relations, and data dictionary coverage; one node in detail; or the raw JSON model.',
       'Without `process`, lists the scenarios in the workspace `bpmn/` directory; each scenario is a separate diagram.',
     ].join(' '),
     parameters: {
@@ -512,6 +538,8 @@ export function apply(ctx, config) {
       lines.push('Platforms: ' + ((model.platforms ?? []).map(platform => `${platform.id}=${platform.name}[${platform.kind}${platform.integration ? `/${platform.integration}` : ''}]`).join(', ') || 'none'))
       lines.push('Forms: ' + ((model.forms ?? []).map(form => `${form.id}=${form.name}(${(form.fields ?? []).length})`).join(', ') || 'none'))
       lines.push(`Documents: ${report.stats.documents} (management ${report.stats.documentCategories.management}, operation ${report.stats.documentCategories.operation}, financial ${report.stats.documentCategories.financial}, other ${report.stats.documentCategories.other}); fields ${report.stats.documentFields}`)
+      lines.push('Entities: ' + ((model.entities ?? []).map(entity => `${entity.id}=${entity.name}(${entity.tableName || entity.id}, ${(entity.fields ?? []).length} fields)`).join(', ') || 'none'))
+      lines.push('Relations: ' + ((model.relations ?? []).map(relation => `${relation.id}=${relation.from}->${relation.to} [${relation.type}]`).join(', ') || 'none'))
       lines.push('')
       lines.push('Nodes (rank order):')
       for (const node of [...(model.nodes ?? [])].sort((a, b) => (layout.nodes.find(entry => entry.id === a.id)?.rank ?? 0) - (layout.nodes.find(entry => entry.id === b.id)?.rank ?? 0))) {

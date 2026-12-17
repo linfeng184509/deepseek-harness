@@ -10,6 +10,7 @@ import { computeLayout } from '../src/layout.js'
 import { toBpmnXml } from '../src/bpmn.js'
 import { toRequirementMarkdown } from '../src/markdown.js'
 import { toWordDocument } from '../src/docx.js'
+import { toDataDictionaryCsv, toErMermaid, toErSvg } from '../src/er.js'
 import { listProcesses, readProcess, writeArtifacts } from '../src/files.js'
 
 function unzip(buffer) {
@@ -165,6 +166,34 @@ const ops = [
   { op: 'upsert-flow', from: 'finance', to: 'end' },
   { op: 'upsert-group', id: 'phase-exec', name: '履约执行', kind: 'phase', nodeIds: ['entry', 'lock', 'check'] },
   { op: 'upsert-group', id: 'phase-exception', name: '异常处理', kind: 'exception', nodeIds: ['manual', 'finance'] },
+  {
+    op: 'upsert-entity', id: 'customer', name: '客户', tableName: 'customer', description: '下单客户',
+    fields: [
+      { id: 'customer-id', name: 'id', label: '客户ID', type: 'string', required: true, primaryKey: true, description: '客户唯一标识' },
+      { id: 'customer-name', name: 'name', label: '客户名称', type: 'string', required: true, description: '客户姓名或公司名称' },
+      { id: 'customer-phone', name: 'phone', label: '联系电话', type: 'string', length: '20', description: '客户联系电话' },
+    ],
+  },
+  {
+    op: 'upsert-entity', id: 'order', name: '订单', tableName: 'sales_order', description: '客户订单主表',
+    fields: [
+      { id: 'order-id', name: 'id', label: '订单ID', type: 'string', required: true, primaryKey: true, description: '订单唯一标识' },
+      { id: 'order-no', name: 'order_no', label: '订单号', type: 'string', length: '40', required: true, description: '业务订单号' },
+      { id: 'order-customer-id', name: 'customer_id', label: '客户ID', type: 'reference', required: true, foreignKey: true, description: '关联客户' },
+      { id: 'order-amount', name: 'amount', label: '订单金额', type: 'decimal', length: '12,2', required: true, description: '订单含税金额' },
+    ],
+  },
+  {
+    op: 'upsert-entity', id: 'order-item', name: '订单明细', tableName: 'order_item', description: '订单商品明细',
+    fields: [
+      { id: 'item-id', name: 'id', label: '明细ID', type: 'string', required: true, primaryKey: true, description: '明细唯一标识' },
+      { id: 'item-order-id', name: 'order_id', label: '订单ID', type: 'reference', required: true, foreignKey: true, description: '关联订单' },
+      { id: 'item-sku', name: 'sku', label: 'SKU', type: 'string', length: '40', required: true, description: '商品编码' },
+      { id: 'item-qty', name: 'quantity', label: '数量', type: 'integer', required: true, description: '购买数量' },
+    ],
+  },
+  { op: 'upsert-relation', id: 'customer-orders', from: 'customer', to: 'order', type: '1:N', fromField: 'customer-id', toField: 'order-customer-id', description: '一个客户有多个订单' },
+  { op: 'upsert-relation', id: 'order-items', from: 'order', to: 'order-item', type: '1:N', fromField: 'order-id', toField: 'item-order-id', description: '一个订单包含多条明细' },
 ]
 
 const model = editModel(undefined, 'order-fulfillment', ops)
@@ -183,6 +212,9 @@ assert.ok(report.stats.rules >= 6)
 assert.ok(report.stats.documents >= 6)
 assert.ok(report.stats.documentCategories.financial >= 2)
 assert.ok(report.stats.documentFields >= 12)
+assert.equal(report.stats.entities, 3)
+assert.equal(report.stats.entityFields, 11)
+assert.equal(report.stats.relations, 2)
 
 const layout = computeLayout(model)
 assert.ok(layout.nodes.length === model.nodes.length)
@@ -289,13 +321,34 @@ assert.ok(markdown.includes('复核单'))
 assert.ok(markdown.includes('增值税发票'))
 assert.ok(markdown.includes('单据字段'))
 assert.ok(markdown.includes('发票号'))
+assert.ok(markdown.includes('ER 关系与数据字典'))
+assert.ok(markdown.includes('```mermaid'))
+assert.ok(markdown.includes('customer_id'))
+assert.ok(markdown.includes('-er.svg'))
+assert.ok(markdown.includes('-data-dictionary.csv'))
 assert.ok(!markdown.includes('undefined'))
 
-const docx = await toWordDocument(model, report, layout)
+const er = toErSvg(model)
+assert.ok(er.width > 0 && er.height > 0)
+assert.ok(er.svg.startsWith('<svg'))
+assert.ok(er.svg.includes('客户'))
+assert.ok(er.svg.includes('订单'))
+assert.ok(er.svg.includes('1:N'))
+assert.ok(er.svg.includes('customer_id'))
+const mermaid = toErMermaid(model)
+assert.ok(mermaid.startsWith('erDiagram'))
+assert.ok(mermaid.includes('customer'))
+assert.ok(mermaid.includes('1:N'))
+const dictionary = toDataDictionaryCsv(model)
+assert.ok(dictionary.startsWith('\ufeff实体,表名,字段名'))
+assert.ok(dictionary.includes('sales_order'))
+assert.ok(dictionary.includes('customer_id'))
+
+const docx = await toWordDocument(model, report, layout, er)
 assert.ok(Buffer.isBuffer(docx))
 assert.equal(docx.subarray(0, 2).toString(), 'PK')
 const docxEntries = unzip(docx)
-for (const name of ['[Content_Types].xml', '_rels/.rels', 'word/document.xml', 'word/styles.xml', 'word/settings.xml', 'word/footer1.xml', 'word/header1.xml', 'word/media/diagram.png', 'word/media/diagram.svg', 'word/_rels/document.xml.rels', 'docProps/core.xml', 'docProps/app.xml']) {
+for (const name of ['[Content_Types].xml', '_rels/.rels', 'word/document.xml', 'word/styles.xml', 'word/settings.xml', 'word/footer1.xml', 'word/header1.xml', 'word/media/diagram.png', 'word/media/diagram.svg', 'word/media/er.png', 'word/media/er.svg', 'word/_rels/document.xml.rels', 'docProps/core.xml', 'docProps/app.xml']) {
   assert.ok(docxEntries.has(name), `missing docx entry ${name}`)
 }
 const wordDocument = docxEntries.get('word/document.xml').toString('utf8')
@@ -305,6 +358,12 @@ assert.ok(wordDocument.includes('<w:drawing>'))
 assert.ok(wordDocument.includes('rId5'))
 assert.ok(wordDocument.includes('rId6'))
 assert.ok(wordDocument.includes('业务流程总览'))
+assert.ok(wordDocument.includes('ER 关系图'))
+assert.ok(wordDocument.includes('rId7'))
+assert.ok(wordDocument.includes('rId8'))
+assert.ok(wordDocument.includes('ER 关系与数据字典'))
+assert.ok(wordDocument.includes('sales_order'))
+assert.ok(wordDocument.includes('customer_id'))
 assert.ok(wordDocument.includes('w:orient="landscape"'))
 assert.ok(wordDocument.includes('订单金额 &lt;= 5000 且库存充足'))
 assert.ok(wordDocument.includes('其他情况'))
@@ -317,10 +376,12 @@ assert.ok(wordFooter.includes('PAGE'))
 assert.ok(wordFooter.includes('NUMPAGES'))
 assert.equal(docxEntries.get('word/media/diagram.png').subarray(0, 4).toString('hex'), '89504e47')
 assert.ok(docxEntries.get('word/media/diagram.svg').toString('utf8').startsWith('<svg'))
+assert.equal(docxEntries.get('word/media/er.png').subarray(0, 4).toString('hex'), '89504e47')
+assert.ok(docxEntries.get('word/media/er.svg').toString('utf8').startsWith('<svg'))
 
 const dir = await mkdtemp(path.join(os.tmpdir(), 'bpmn-studio-'))
 try {
-  const files = await writeArtifacts(dir, model, xml, markdown, docx)
+  const files = await writeArtifacts(dir, model, xml, markdown, docx, er.svg, dictionary)
   const restored = await readProcess(dir, model.id)
   assert.equal(restored.name, '订单履约')
   assert.equal(restored.nodes.length, model.nodes.length)
@@ -331,7 +392,11 @@ try {
   assert.deepEqual(listed.map(item => item.id), ['order-fulfillment'])
   assert.ok(files.bpmn.endsWith('order-fulfillment.bpmn'))
   assert.ok(files.docx.endsWith('order-fulfillment.docx'))
+  assert.ok(files.er.endsWith('order-fulfillment-er.svg'))
+  assert.ok(files.dictionary.endsWith('order-fulfillment-data-dictionary.csv'))
   assert.equal((await readFile(files.docx)).subarray(0, 2).toString(), 'PK')
+  assert.ok((await readFile(files.er, 'utf8')).startsWith('<svg'))
+  assert.ok((await readFile(files.dictionary, 'utf8')).includes('sales_order'))
 } finally {
   await rm(dir, { recursive: true, force: true })
 }
@@ -420,6 +485,24 @@ const uncategorized = editModel(undefined, 'doc-category', [
 ])
 assert.ok(evaluate(uncategorized).issues.some(issue => issue.code === 'DOCUMENT_CATEGORY'))
 
+const erOps = editModel(undefined, 'er-ops', [
+  { op: 'upsert-entity', id: 'a', name: 'A', tableName: 'a', fields: [{ id: 'a-id', name: 'id', type: 'string', primaryKey: true, description: '主键' }] },
+  { op: 'upsert-entity', id: 'b', name: 'B', tableName: 'b', fields: [{ id: 'b-id', name: 'id', type: 'string', primaryKey: true, description: '主键' }, { id: 'b-a', name: 'a_id', type: 'reference', foreignKey: true, description: '外键' }] },
+  { op: 'upsert-entity-field', entity: 'a', field: { id: 'a-name', name: 'name', type: 'string', description: '名称' } },
+  { op: 'upsert-entity-field', entity: 'a', field: { name: 'name', label: '名称', type: 'string', description: '名称' } },
+  { op: 'upsert-relation', id: 'a-b', from: 'a', to: 'b', type: '1:N', fromField: 'a-id', toField: 'b-a', description: '一对多' },
+])
+assert.equal(erOps.entities.length, 2)
+assert.equal(erOps.entities.find(entity => entity.id === 'a').fields.length, 2, 'upsert-entity-field by name must update, not duplicate')
+assert.equal(erOps.relations[0].id, 'a-b')
+assert.equal(erOps.relations[0].type, '1:N')
+assert.throws(() => applyOps(erOps, [{ op: 'upsert-relation', from: 'a', to: 'b', type: 'bad' }]), /relation type/)
+const erFieldRemoved = editModel(structuredClone(erOps), 'er-ops', [{ op: 'remove', entity: 'entity-field', owner: 'b', id: 'b-a' }])
+assert.equal(erFieldRemoved.relations[0].toField, undefined)
+const erEntityRemoved = editModel(structuredClone(erOps), 'er-ops', [{ op: 'remove', entity: 'entity', id: 'a' }])
+assert.equal(erEntityRemoved.entities.length, 1)
+assert.equal(erEntityRemoved.relations.length, 0)
+
 const legacy = {
   schemaVersion: 1,
   id: 'legacy',
@@ -444,7 +527,7 @@ const legacy = {
   goal: 'legacy',
 }
 const migrated = normalizeModel(legacy)
-assert.equal(migrated.schemaVersion, 2)
+assert.equal(migrated.schemaVersion, 3)
 assert.equal(migrated.platforms.length, 2)
 assert.ok(migrated.platforms.some(platform => platform.id === 'erp' && platform.kind === 'third-party'))
 assert.ok(migrated.platforms.some(platform => platform.id === 'pc' && platform.kind === 'pc-browser'))
@@ -460,6 +543,6 @@ assert.equal(evaluate(migrated).stats.errors, 0)
 console.log('smoke ok')
 
 if (process.env.BPMN_SAMPLE_DIR) {
-  const sampleFiles = await writeArtifacts(process.env.BPMN_SAMPLE_DIR, model, xml, markdown, docx)
+  const sampleFiles = await writeArtifacts(process.env.BPMN_SAMPLE_DIR, model, xml, markdown, docx, er.svg, dictionary)
   console.log('sample written:', sampleFiles)
 }

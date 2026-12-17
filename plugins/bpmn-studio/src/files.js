@@ -27,9 +27,13 @@ export function processDir(cwd, configured) {
   return resolveDir(cwd, configured)
 }
 
-function fileFor(dir, id, extension) {
+function namedFile(dir, id, suffix) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)) throw new Error(`invalid process id: ${id}`)
-  return path.join(dir, `${id}.${extension}`)
+  return path.join(dir, `${id}${suffix}`)
+}
+
+function fileFor(dir, id, extension) {
+  return namedFile(dir, id, `.${extension}`)
 }
 
 /**
@@ -55,26 +59,39 @@ export async function readProcess(dir, id) {
 }
 
 /**
- * Write the JSON, BPMN, Markdown, and Word artifacts for one process.
+ * Write the JSON, BPMN, Markdown, Word, ER diagram, and data dictionary artifacts for one process.
  * @param dir - artifact directory.
  * @param model - normalized process document.
  * @param xml - BPMN 2.0 XML text.
  * @param markdown - requirement document text.
  * @param docx - Word document bytes.
+ * @param erSvg - ER relationship diagram SVG text.
+ * @param dictionaryCsv - data dictionary CSV text.
  * @returns absolute paths of the written files.
  */
-export async function writeArtifacts(dir, model, xml, markdown, docx) {
+export async function writeArtifacts(dir, model, xml, markdown, docx, erSvg, dictionaryCsv) {
   await fs.mkdir(dir, { recursive: true })
   const jsonFile = fileFor(dir, model.id, 'json')
   const xmlFile = fileFor(dir, model.id, 'bpmn')
   const mdFile = fileFor(dir, model.id, 'md')
   const docxFile = fileFor(dir, model.id, 'docx')
+  const erFile = namedFile(dir, model.id, '-er.svg')
+  const dictionaryFile = namedFile(dir, model.id, '-data-dictionary.csv')
   const json = `${JSON.stringify(model, null, 2)}\n`
   await fs.writeFile(jsonFile, json, 'utf8')
   await fs.writeFile(xmlFile, xml, 'utf8')
   await fs.writeFile(mdFile, markdown, 'utf8')
   if (docx !== undefined) await fs.writeFile(docxFile, docx)
-  return { json: jsonFile, bpmn: xmlFile, markdown: mdFile, ...(docx === undefined ? {} : { docx: docxFile }) }
+  if (erSvg !== undefined) await fs.writeFile(erFile, erSvg, 'utf8')
+  if (dictionaryCsv !== undefined) await fs.writeFile(dictionaryFile, dictionaryCsv, 'utf8')
+  return {
+    json: jsonFile,
+    bpmn: xmlFile,
+    markdown: mdFile,
+    ...(docx === undefined ? {} : { docx: docxFile }),
+    ...(erSvg === undefined ? {} : { er: erFile }),
+    ...(dictionaryCsv === undefined ? {} : { dictionary: dictionaryFile }),
+  }
 }
 
 /**
