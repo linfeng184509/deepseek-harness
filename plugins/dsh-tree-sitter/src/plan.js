@@ -5,6 +5,7 @@ import { compileQuery } from './query.js'
 import { extractOutline } from './outline.js'
 import { getBaseline, saveBaseline } from './state.js'
 import { hashText, nowIso, stableStringify } from './util.js'
+import { validatePlanModel } from './plan-model.js'
 
 export const DEFAULT_PLAN_PATH = '.tree-sitter/plan.json'
 const CHECK_TYPES = new Set(['file', 'symbol', 'annotation', 'component', 'query', 'syntax', 'test'])
@@ -252,7 +253,137 @@ export async function validatePlanShape(plan, analyzer, options = {}) {
   const cycle = findCycle(tasks)
   if (cycle !== undefined) errors.push(`Task dependency cycle: ${cycle.join(' -> ')}`)
 
-  return { ok: errors.length === 0, errors, warnings }
+  const model = await validatePlanModel(plan, analyzer)
+  errors.push(...model.errors)
+  warnings.push(...model.warnings)
+  const review = buildReview(plan, errors, warnings, model.checks)
+  return { ok: errors.length === 0, errors, warnings, review }
+}
+
+function buildReview(plan, errors, warnings, modelChecks) {
+  const acceptance = Array.isArray(plan.acceptance) ? plan.acceptance : []
+  const tasks = Array.isArray(plan.tasks) ? plan.tasks : []
+  const files = Array.isArray(plan.files) ? plan.files : []
+  const taskAcs = new Set(tasks.flatMap(task => Array.isArray(task?.acs) ? task.acs : []))
+  const taskFiles = new Set(tasks.flatMap(task => Array.isArray(task?.files) ? task.files : []))
+  const basic = [
+    {
+      id: 'requirement',
+      label: '需求澄清',
+      status: typeof plan.requirement === 'string' && plan.requirement.trim() !== '' ? 'pass' : 'fail',
+      detail: typeof plan.requirement === 'string' ? '' : 'requirement is missing',
+    },
+    {
+      id: 'acceptance',
+      label: '验收标准',
+      status: acceptance.length > 0 && acceptance.every(ac => Array.isArray(ac?.checks) && ac.checks.length > 0) ? 'pass' : 'fail',
+      detail: acceptance.length === 0 ? 'acceptance is empty' : '',
+    },
+    {
+      id: 'acceptance-coverage',
+      label: '验收标准与任务对齐',
+      status: acceptance.length > 0 && acceptance.every(ac => taskAcs.has(ac.id)) ? 'pass' : 'fail',
+      detail: acceptance.filter(ac => !taskAcs.has(ac.id)).map(ac => `uncovered AC: ${ac.id}`).join('; '),
+    },
+    {
+      id: 'files',
+      label: '文件规划',
+      status: files.every(file => isPlainObject(file) && typeof file.path === 'string' && CHANGES.has(file.change)) ? 'pass' : 'fail',
+      detail: files.filter(file => !(isPlainObject(file) && typeof file.path === 'string' && CHANGES.has(file.change))).length > 0
+        ? 'some files lack path/change'
+        : '',
+    },
+    {
+      id: 'tasks',
+      label: '任务规划',
+      status: tasks.length > 0 || files.length === 0 ? 'pass' : 'warn',
+      detail: tasks.length === 0 ? 'no tasks declared' : '',
+    },
+    {
+      id: 'file-task-coverage',
+      label: '文件与任务对齐',
+      status: files.every(file => taskFiles.has(file.path)) ? 'pass' : 'warn',
+      detail: files.filter(file => !taskFiles.has(file.path)).map(file => `file without task: ${file.path}`).join('; '),
+    },
+  ]
+  return {
+    aligned: errors.length === 0,
+    checks: [...basic, ...modelChecks],
+    findings: [
+      ...errors.map(message => ({ severity: 'error', message })),
+      ...warnings.map(message => ({ severity: 'warning', message })),
+    ],
+  }
+}
+
+/** Format a plan review. */
+export function formatReview(review) {
+  if (review === undefined) return 'No review available.'
+  const lines = [`Review: ${review.aligned ? 'aligned' : 'NOT aligned'}`]
+  for (const check of review.checks ?? []) {
+    const detail = check.detail === undefined || check.detail === '' ? '' : ` — ${check.detail}`
+    lines.push(`- [${check.status}] ${check.label}${detail}`)
+  }
+  const findings = review.findings ?? []
+  if (findings.length > 0) {
+    lines.push('Findings:')
+    for (const finding of findings.slice(0, 40)) lines.push(`- [${finding.severity}] ${finding.message}`)
+  }
+  return lines.join('\n')
+}
+
+/** Build a dependency-sorted file-operation execution plan. */
+export function buildExecutionPlan(plan, analyzer) {
+  const files = Array.isArray(plan.files) ? plan.files : []
+  const nodes = files
+    .filter(file => isPlainObject(file) && typeof file.path === 'string')
+    .map((file, index) => ({
+      path: analyzer.resolveInput(file.path).rel,
+      change: file.change,
+      dependsOn: Array.isArray(file.dependsOn) ? file.dependsOn : [],
+      index,
+    }))
+  const nodeMap = new Map(nodes.map(node => [node.path, node]))
+  const edges = new Map(nodes.map(node => [node.path, []]))
+  const incoming = new Map(nodes.map(node => [node.path, 0]))
+  for (const node of nodes) {
+    for (const dependency of node.dependsOn) {
+      if (typeof dependency !== 'string') continue
+      let target
+      try {
+        target = analyzer.resolveInput(dependency).rel
+      } catch {
+        continue
+      }
+      if (!nodeMap.has(target) || target === node.path) continue
+      edges.get(target).push(node.path)
+      incoming.set(node.path, incoming.get(node.path) + 1)
+    }
+  }
+  const ready = nodes.filter(node => incoming.get(node.path) === 0).sort((a, b) => {
+    const deleteOrder = (a.change === 'delete' ? 1 : 0) - (b.change === 'delete' ? 1 : 0)
+    return deleteOrder !== 0 ? deleteOrder : a.index - b.index
+  })
+  const execution = []
+  while (ready.length > 0) {
+    const node = ready.shift()
+    execution.push({ order: execution.length + 1, file: node.path, action: node.change })
+    for (const next of edges.get(node.path)) {
+      incoming.set(next, incoming.get(next) - 1)
+      if (incoming.get(next) === 0) {
+        ready.push(nodeMap.get(next))
+        ready.sort((a, b) => {
+          const deleteOrder = (a.change === 'delete' ? 1 : 0) - (b.change === 'delete' ? 1 : 0)
+          return deleteOrder !== 0 ? deleteOrder : a.index - b.index
+        })
+      }
+    }
+  }
+  if (execution.length !== nodes.length) {
+    const remaining = nodes.filter(node => !execution.some(item => item.file === node.path)).map(node => node.path)
+    return { ok: false, errors: [`File dependency cycle or unresolved order: ${remaining.join(', ')}`], execution: [] }
+  }
+  return { ok: true, errors: [], execution }
 }
 
 function findCycle(tasks) {

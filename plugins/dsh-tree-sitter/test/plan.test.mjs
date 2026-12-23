@@ -135,7 +135,11 @@ test('plan_draft returns project-grounded candidates and an empty skeleton', asy
     const draft = await planDraft(fixture.analyzer, { requirement: 'login form validation' })
     assert.ok(draft.candidates.files.some(item => item.file === 'src/app.ts'))
     assert.ok(draft.candidates.symbols.some(item => item.name === 'login'))
-    assert.deepEqual(draft.skeleton, { requirement: 'login form validation', acceptance: [], files: [], tasks: [] })
+    assert.equal(draft.skeleton.requirement, 'login form validation')
+    assert.ok(Array.isArray(draft.skeleton.context) && draft.skeleton.context.length > 0)
+    for (const key of ['clarifications', 'roles', 'dataStructures', 'interactions', 'files', 'execution', 'acceptance', 'tasks']) {
+      assert.ok(Array.isArray(draft.skeleton[key]), `${key} should be an array`)
+    }
     assert.ok(draft.keywords.includes('login'))
   } finally {
     await fixture.cleanup()

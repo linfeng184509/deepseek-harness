@@ -45,6 +45,12 @@ export async function verifyPlan(analyzer, planPath, evidence = []) {
   for (const task of evaluation.tasks) {
     if (!task.verified) blocking.push(`Task ${task.id} is not verified (status ${task.status})`)
   }
+  for (const carrier of evaluation.model?.missingCarriers ?? []) {
+    blocking.push(`Goal-graph carrier not found: ${carrier.file} ${carrier.kind} ${carrier.name} (role ${carrier.role})`)
+  }
+  for (const method of evaluation.model?.missingMethods ?? []) {
+    blocking.push(`Goal-graph method not found: ${method.file} ${method.name} (interaction ${method.interaction})`)
+  }
   if (evaluation.drift.removedSymbols.length > 0) {
     blocking.push(`Baseline symbols were removed: ${evaluation.drift.removedSymbols.slice(0, 10).map(symbol => `${symbol.file}:${symbol.name}`).join(', ')}`)
   }
@@ -83,6 +89,11 @@ export function formatVerification(report) {
   if (report.tasks?.length > 0) {
     lines.push('Tasks:')
     for (const task of report.tasks) lines.push(`- ${task.id} [${task.status}] verified=${task.verified} ${task.title}`)
+  }
+  if (report.model !== undefined && ((report.model.carriers?.length ?? 0) + (report.model.methods?.length ?? 0) > 0)) {
+    lines.push(`Goal graph: carriers ${report.model.carriers.length - report.model.missingCarriers.length}/${report.model.carriers.length}; methods ${report.model.methods.length - report.model.missingMethods.length}/${report.model.methods.length}`)
+    for (const carrier of report.model.missingCarriers.slice(0, 20)) lines.push(`- missing carrier: ${carrier.file} ${carrier.kind} ${carrier.name}`)
+    for (const method of report.model.missingMethods.slice(0, 20)) lines.push(`- missing method: ${method.file} ${method.name}`)
   }
   if (report.diagnostics?.length > 0) {
     lines.push('Syntax diagnostics:')

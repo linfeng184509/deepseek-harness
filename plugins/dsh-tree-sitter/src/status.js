@@ -74,5 +74,10 @@ export function formatStatus(status) {
   if (status.drift.missingModifiedFiles.length > 0) {
     lines.push(`Drift: modified files missing: ${status.drift.missingModifiedFiles.join(', ')}`)
   }
+  if (status.model !== undefined && ((status.model.carriers?.length ?? 0) + (status.model.methods?.length ?? 0) > 0)) {
+    lines.push(`Goal graph: carriers ${status.model.carriers.length - status.model.missingCarriers.length}/${status.model.carriers.length}; methods ${status.model.methods.length - status.model.missingMethods.length}/${status.model.methods.length}`)
+    for (const carrier of status.model.missingCarriers.slice(0, 20)) lines.push(`- missing carrier: ${carrier.file} ${carrier.kind} ${carrier.name}`)
+    for (const method of status.model.missingMethods.slice(0, 20)) lines.push(`- missing method: ${method.file} ${method.name}`)
+  }
   return lines.join('\n')
 }

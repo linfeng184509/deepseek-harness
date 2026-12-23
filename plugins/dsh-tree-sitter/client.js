@@ -32,6 +32,11 @@ window.__ModuleLoader__.load({
       diagnostics: 'Syntax diagnostics',
       drift: 'Drift',
       planChanged: 'The plan changed after validation. Run tree_sitter_dev plan_validate again.',
+      goalGraph: 'Goal graph',
+      roles: 'Roles',
+      interactions: 'Interactions',
+      dataStructures: 'Data structures',
+      execution: 'Execution order',
       baseline: 'Baseline',
       validatedAt: 'validated',
       none: 'none',
@@ -73,6 +78,11 @@ window.__ModuleLoader__.load({
       diagnostics: '语法诊断',
       drift: '漂移',
       planChanged: '方案在验证后被修改，请重新运行 tree_sitter_dev plan_validate。',
+      goalGraph: '目标图',
+      roles: '角色',
+      interactions: '交互',
+      dataStructures: '数据结构',
+      execution: '执行顺序',
       baseline: '基线',
       validatedAt: '验证于',
       none: '无',
@@ -218,6 +228,127 @@ window.__ModuleLoader__.load({
               h('span', { style: styles.code }, `${item.file}:${item.line}:${item.column}`), ' ', item.message)))))
     }
 
+    function refKey(value) {
+      if (typeof value === 'string') return value
+      if (value !== null && typeof value === 'object') return value.id ?? value.name
+      return undefined
+    }
+
+    function GoalGraphView({ plan, t }) {
+      const roles = plan.roles ?? []
+      const interactions = plan.interactions ?? []
+      const dataStructures = plan.dataStructures ?? []
+      const files = plan.files ?? []
+      if (roles.length === 0 && interactions.length === 0) return null
+      const width = 640
+      const height = 360
+      const cx = width / 2
+      const cy = height / 2
+      const radius = Math.min(150, 70 + roles.length * 10)
+      const positions = new Map()
+      roles.forEach((role, index) => {
+        const angle = -Math.PI / 2 + (2 * Math.PI * index) / Math.max(roles.length, 1)
+        positions.set(refKey(role), { x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) })
+      })
+      const dataNames = new Map(dataStructures.map(item => [refKey(item), item.name ?? item.id]))
+      const edges = []
+      interactions.forEach((interaction, index) => {
+        const from = positions.get(refKey(interaction.from))
+        const to = positions.get(refKey(interaction.to))
+        if (from === undefined || to === undefined) return
+        const dx = to.x - from.x
+        const dy = to.y - from.y
+        const length = Math.hypot(dx, dy) || 1
+        const bend = (index % 2 === 0 ? 1 : -1) * 22
+        const qx = (from.x + to.x) / 2 - (dy / length) * bend
+        const qy = (from.y + to.y) / 2 + (dx / length) * bend
+        const lx = 0.25 * from.x + 0.5 * qx + 0.25 * to.x
+        const ly = 0.25 * from.y + 0.5 * qy + 0.25 * to.y
+        const data = (interaction.dataStructures ?? []).map(item => dataNames.get(refKey(item)) ?? refKey(item)).filter(Boolean).join(', ')
+        const text = `${interaction.name ?? interaction.id}${data === '' ? '' : ` · ${data}`}`
+        edges.push(h('g', { key: `${interaction.id ?? index}-edge` },
+          h('path', {
+            d: `M ${from.x} ${from.y} Q ${qx} ${qy} ${to.x} ${to.y}`,
+            fill: 'none',
+            stroke: 'var(--dsw-alias-border-l2)',
+            strokeWidth: 1.4,
+            markerEnd: 'url(#tree-sitter-arrow)',
+          }),
+          h('text', {
+            x: lx,
+            y: ly,
+            textAnchor: 'middle',
+            fontSize: 10,
+            fill: 'var(--dsw-alias-label-secondary)',
+          }, text)))
+      })
+      const roleNodes = roles.map((role, index) => {
+        const point = positions.get(refKey(role)) ?? { x: cx, y: cy }
+        return h('g', { key: `${role.id ?? index}-node` },
+          h('circle', {
+            cx: point.x,
+            cy: point.y,
+            r: 26,
+            fill: 'var(--dsw-alias-bg-layer-2)',
+            stroke: 'var(--dsw-alias-brand-primary)',
+            strokeWidth: 1.5,
+          }),
+          h('text', {
+            x: point.x,
+            y: point.y + 42,
+            textAnchor: 'middle',
+            fontSize: 12,
+            fill: 'var(--dsw-alias-label-primary)',
+          }, role.name ?? role.id))
+      })
+      return h('div', { style: styles.card },
+        h('h3', { style: styles.h3 }, t('goalGraph')),
+        h('svg', {
+          viewBox: `0 0 ${width} ${height}`,
+          style: { width: '100%', height: 'auto', maxWidth: '640px', display: 'block' },
+          role: 'img',
+          'aria-label': t('goalGraph'),
+        },
+        h('defs', null,
+          h('marker', {
+            id: 'tree-sitter-arrow',
+            viewBox: '0 0 10 10',
+            refX: 9,
+            refY: 5,
+            markerWidth: 6,
+            markerHeight: 6,
+            orient: 'auto-start-reverse',
+          }, h('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: 'var(--dsw-alias-border-l2)' }))),
+        edges,
+        roleNodes),
+        h('div', { style: { marginTop: '8px' } },
+          h('div', { style: { ...styles.muted, fontSize: '12px' } }, t('roles')),
+          h('ul', { style: styles.list },
+            roles.map(role => h('li', { key: role.id ?? role.name, style: styles.item },
+              h('strong', null, role.name ?? role.id), ' — ', role.responsibility ?? '',
+              (role.interactions ?? []).length > 0 ? ` (${(role.interactions ?? []).join(', ')})` : ''))),
+          interactions.length > 0 && h('div', { style: { ...styles.muted, fontSize: '12px', marginTop: '6px' } }, t('interactions')),
+          interactions.length > 0 && h('ul', { style: styles.list },
+            interactions.map(interaction => h('li', { key: interaction.id ?? interaction.name, style: styles.item },
+              h('span', { style: styles.code }, interaction.id ?? interaction.name), ': ',
+              `${interaction.from ?? '?'} → ${interaction.to ?? '?'}`,
+              (interaction.dataStructures ?? []).length > 0 ? ` · ${(interaction.dataStructures ?? []).map(item => dataNames.get(refKey(item)) ?? refKey(item)).join(', ')}` : ''))),
+          dataStructures.length > 0 && h('div', { style: { ...styles.muted, fontSize: '12px', marginTop: '6px' } }, t('dataStructures')),
+          dataStructures.length > 0 && h('ul', { style: styles.list },
+            dataStructures.map(item => h('li', { key: item.id ?? item.name, style: styles.item },
+              h('span', { style: styles.code }, item.name ?? item.id), ' · ', (item.fields ?? []).map(field => `${field.name}: ${field.type}`).join(', ') || '—'))),
+          files.some(file => (file.carriers ?? []).length > 0 || (file.methods ?? []).length > 0) && h('div', { style: { ...styles.muted, fontSize: '12px', marginTop: '6px' } }, t('plannedFiles')),
+          files.some(file => (file.carriers ?? []).length > 0 || (file.methods ?? []).length > 0) && h('ul', { style: styles.list },
+            files.filter(file => (file.carriers ?? []).length > 0 || (file.methods ?? []).length > 0).map(file => h('li', { key: file.path, style: styles.item },
+              h('span', { style: styles.code }, file.path), ' ',
+              (file.carriers ?? []).map(carrier => `${carrier.kind} ${carrier.name} [${carrier.role}]`).join(', '),
+              (file.methods ?? []).length > 0 ? ` · methods: ${(file.methods ?? []).map(method => method.name).join(', ')}` : ''))),
+          (plan.execution ?? []).length > 0 && h('div', { style: { ...styles.muted, fontSize: '12px', marginTop: '6px' } }, t('execution')),
+          (plan.execution ?? []).length > 0 && h('ol', { style: styles.list },
+            (plan.execution ?? []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map((item, index) => h('li', { key: `${item.file}-${index}`, style: styles.item },
+              h('span', { style: styles.code }, item.action ?? ''), ' ', item.file)))))
+    }
+
     function PlanView({ plan, planError, t }) {
       if (plan === null || plan === undefined) {
         return h('section', null,
@@ -244,6 +375,7 @@ window.__ModuleLoader__.load({
           plan.planChanged && h('p', { style: { ...styles.warn, margin: '8px 0 0' } }, t('planChanged')),
           plan.baseline?.validatedAt && h('p', { style: { ...styles.muted, margin: '6px 0 0' } },
             `${t('baseline')}: ${plan.baseline.validatedAt}`)),
+        h(GoalGraphView, { plan, t }),
         h('div', { style: styles.card },
           h('h3', { style: styles.h3 }, t('acceptance')),
           h('ul', { style: styles.list },

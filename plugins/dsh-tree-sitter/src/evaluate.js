@@ -3,6 +3,7 @@ import { collectSyntaxDiagnostics } from './diagnostics.js'
 import { extractOutline } from './outline.js'
 import { planHash } from './plan.js'
 import { hashText } from './util.js'
+import { evaluatePlanModel } from './model-status.js'
 
 const STATUS_ORDER = ['blocked', 'fail', 'not_started', 'needs_evidence', 'pass']
 
@@ -136,6 +137,7 @@ export async function evaluatePlan(analyzer, options) {
   for (const item of plan.files ?? []) fileStates.push(await evaluateFile(analyzer, item, baseline))
   const acceptance = await evaluateAcceptance(analyzer, plan, baseline, evidence, mode)
   const tasks = evaluateTasks(analyzer, plan, fileStates, acceptance, mode)
+  const model = await evaluatePlanModel(analyzer, plan)
   const diagnostics = []
   for (const file of fileStates) {
     if (!file.exists || analyzer.languageFor(file.path) === undefined) continue
@@ -159,6 +161,7 @@ export async function evaluatePlan(analyzer, options) {
     files: fileStates,
     acceptance,
     tasks,
+    model,
     diagnostics,
     drift: {
       planChanged,

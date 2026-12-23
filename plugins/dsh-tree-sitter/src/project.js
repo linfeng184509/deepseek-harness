@@ -1,7 +1,8 @@
 import { allDocs, docRange } from './document.js'
 import { collectSyntaxDiagnostics } from './diagnostics.js'
 import { SYMBOL_KINDS, extractOutline } from './outline.js'
-import { clip, decodeXmlEntities, inlineText, walkNamed } from './util.js'
+import { clip, decodeXmlEntities, hashText, inlineText, walkNamed } from './util.js'
+import { loadAnalysisCache, saveAnalysisCache } from './cache.js'
 
 const HTTP_ANNOTATIONS = new Set(['RequestMapping', 'GetMapping', 'PostMapping', 'PutMapping', 'DeleteMapping', 'PatchMapping'])
 const HTTP_CALLS = new Set(['get', 'post', 'put', 'delete', 'patch'])
@@ -209,9 +210,43 @@ export function extractDocs(doc) {
   return headings.length === 0 ? [] : [{ file: doc.filePath, headings }]
 }
 
-/** Build a project profile from the current workspace. */
+/** Extract per-file AST analysis facts suitable for the persistent cache. */
+export function analyzeDocument(doc) {
+  const outline = extractOutline(doc)
+  return {
+    symbols: outline.items
+      .filter(item => SYMBOL_KINDS.has(item.kind))
+      .map(item => ({
+        file: doc.filePath,
+        kind: item.kind,
+        name: item.name,
+        line: item.range.startLine,
+        column: item.range.startColumn,
+        language: item.languageId,
+        injected: item.injected,
+      })),
+    imports: extractImports(doc),
+    endpoints: extractEndpoints(doc),
+    components: extractComponents(doc, outline),
+    bpmn: extractBpmn(doc),
+    docs: extractDocs(doc),
+    syntax: collectSyntaxDiagnostics(doc, 20).map(diagnostic => ({
+      file: doc.filePath,
+      line: diagnostic.range.startLine,
+      column: diagnostic.range.startColumn,
+      message: diagnostic.message,
+      language: diagnostic.language,
+    })),
+  }
+}
+
+/** Build a project profile from the current workspace, using the persistent analysis cache. */
 export async function buildProjectProfile(analyzer, options = {}) {
   const listing = await analyzer.listFiles(options.scope)
+  const cache = await loadAnalysisCache(analyzer)
+  let cacheDirty = false
+  let cacheHits = 0
+  let cacheMisses = 0
   const profile = {
     root: analyzer.root,
     generatedAt: new Date().toISOString(),
@@ -231,6 +266,7 @@ export async function buildProjectProfile(analyzer, options = {}) {
     syntax: [],
     truncated: listing.truncated,
     skipped: [],
+    cache: { hits: 0, misses: 0, entries: 0, updated: false },
   }
   const limits = {
     symbols: 2000,
@@ -241,67 +277,84 @@ export async function buildProjectProfile(analyzer, options = {}) {
     docs: 200,
     syntax: 200,
   }
+  const seen = new Set()
   for (const file of listing.files) {
+    seen.add(file)
     const languageId = analyzer.languageFor(file)
     if (languageId === undefined) {
       profile.files.unsupported++
       continue
     }
-    let doc
+    let text
     try {
-      doc = await analyzer.getDocument(file)
+      text = await analyzer.readText(file)
     } catch (error) {
       profile.files.skipped++
       if (profile.skipped.length < 20) profile.skipped.push({ file, reason: error?.message ?? String(error) })
       continue
     }
+    const hash = hashText(text)
+    let facts = cache.files[file]?.hash === hash ? cache.files[file].facts : undefined
+    if (facts === undefined) {
+      try {
+        const doc = await analyzer.getDocument(file)
+        facts = analyzeDocument(doc)
+        cache.files[file] = { hash, facts }
+        cacheMisses++
+        cacheDirty = true
+      } catch (error) {
+        profile.files.skipped++
+        if (profile.skipped.length < 20) profile.skipped.push({ file, reason: error?.message ?? String(error) })
+        continue
+      }
+    } else {
+      cacheHits++
+    }
     profile.files.parsed++
     profile.files.byLanguage[languageId] = (profile.files.byLanguage[languageId] ?? 0) + 1
-    const outline = extractOutline(doc)
-    for (const item of outline.items) {
-      if (!SYMBOL_KINDS.has(item.kind)) continue
+    for (const item of facts.symbols ?? []) {
       if (profile.symbols.length >= limits.symbols) break
-      profile.symbols.push({
-        file,
-        kind: item.kind,
-        name: item.name,
-        line: item.range.startLine,
-        column: item.range.startColumn,
-        language: item.languageId,
-        injected: item.injected,
-      })
+      profile.symbols.push(item)
     }
-    for (const item of extractImports(doc)) {
+    for (const item of facts.imports ?? []) {
       if (profile.imports.length >= limits.imports) break
       profile.imports.push(item)
     }
-    for (const item of extractEndpoints(doc)) {
+    for (const item of facts.endpoints ?? []) {
       if (profile.endpoints.length >= limits.endpoints) break
       profile.endpoints.push(item)
     }
-    for (const item of extractComponents(doc, outline)) {
+    for (const item of facts.components ?? []) {
       if (profile.components.length >= limits.components) break
       profile.components.push(item)
     }
-    for (const item of extractBpmn(doc)) {
+    for (const item of facts.bpmn ?? []) {
       if (profile.bpmn.length >= limits.bpmn) break
       profile.bpmn.push(item)
     }
-    for (const item of extractDocs(doc)) {
+    for (const item of facts.docs ?? []) {
       if (profile.docs.length >= limits.docs) break
       profile.docs.push(item)
     }
-    const diagnostics = collectSyntaxDiagnostics(doc, 20)
-    for (const diagnostic of diagnostics) {
+    for (const diagnostic of facts.syntax ?? []) {
       if (profile.syntax.length >= limits.syntax) break
-      profile.syntax.push({
-        file,
-        line: diagnostic.range.startLine,
-        column: diagnostic.range.startColumn,
-        message: diagnostic.message,
-        language: diagnostic.language,
-      })
+      profile.syntax.push(diagnostic)
     }
+  }
+  if (options.scope === undefined && !listing.truncated) {
+    for (const file of Object.keys(cache.files)) {
+      if (!seen.has(file)) {
+        delete cache.files[file]
+        cacheDirty = true
+      }
+    }
+  }
+  if (cacheDirty) await saveAnalysisCache(analyzer, cache)
+  profile.cache = {
+    hits: cacheHits,
+    misses: cacheMisses,
+    entries: Object.keys(cache.files).length,
+    updated: cacheDirty,
   }
   return profile
 }
@@ -345,6 +398,7 @@ export function formatProjectProfile(profile, detail) {
   }
   lines.push(`Project: ${profile.root}`)
   lines.push(`Files: ${profile.files.total} total, ${profile.files.parsed} parsed, ${profile.files.skipped} skipped, ${profile.files.unsupported} unsupported${profile.truncated ? ' (discovery truncated)' : ''}`)
+  if (profile.cache !== undefined) lines.push(`Analysis cache: ${profile.cache.entries} entries; hits=${profile.cache.hits}, misses=${profile.cache.misses}, updated=${profile.cache.updated}`)
   lines.push('Languages: ' + (Object.entries(profile.files.byLanguage).map(([language, count]) => `${language}=${count}`).join(', ') || 'none'))
   lines.push(`Symbols: ${profile.symbols.length}; imports: ${profile.imports.length}; endpoints: ${profile.endpoints.length}; components: ${profile.components.length}; BPMN: ${profile.bpmn.length}; docs: ${profile.docs.length}; syntax errors: ${profile.syntax.length}`)
   if (profile.components.length > 0) {
@@ -498,6 +552,29 @@ export async function planDraft(analyzer, options = {}) {
     .filter(item => item.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, 20)
+  const carriers = [
+    ...profile.symbols
+      .filter(item => ['class', 'interface', 'component', 'function', 'type', 'enum', 'record', 'variable'].includes(item.kind))
+      .map(item => ({ ...item, score: scoreSymbol(item) })),
+    ...profile.components
+      .map(item => ({ ...item, kind: 'component', score: scoreText(`${item.name} ${item.file}`) })),
+  ]
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 30)
+  const methods = profile.symbols
+    .filter(item => item.kind === 'method')
+    .map(item => ({ ...item, score: scoreSymbol(item) }))
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 30)
+  const dataStructures = profile.symbols
+    .filter(item => ['interface', 'type', 'record', 'class'].includes(item.kind))
+    .map(item => ({ ...item, score: scoreSymbol(item) }))
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 30)
+  const contextText = `Project profile: ${profile.files.parsed} files parsed; languages ${Object.entries(profile.files.byLanguage).map(([language, count]) => `${language}=${count}`).join(', ') || 'none'}; ${profile.symbols.length} symbols; ${profile.components.length} components; ${profile.endpoints.length} endpoints; ${profile.bpmn.length} BPMN processes; ${profile.docs.length} documents.`
   return {
     requirement,
     keywords,
@@ -507,12 +584,21 @@ export async function planDraft(analyzer, options = {}) {
       endpoints,
       components,
       docs,
+      carriers,
+      methods,
+      dataStructures,
       bpmn: profile.bpmn,
     },
     skeleton: {
       requirement,
-      acceptance: [],
+      context: [{ source: 'workspace', text: contextText, files: files.slice(0, 10).map(item => item.file) }],
+      clarifications: [],
+      roles: [],
+      dataStructures: [],
+      interactions: [],
       files: [],
+      execution: [],
+      acceptance: [],
       tasks: [],
     },
     truncated: profile.truncated,
@@ -535,6 +621,12 @@ export function formatPlanDraft(draft) {
   for (const item of draft.candidates.components.slice(0, 15)) lines.push(`- ${item.file} [${item.kind}] ${item.name} (score ${item.score})`)
   lines.push('Candidate docs:')
   for (const item of draft.candidates.docs.slice(0, 10)) lines.push(`- ${item.file} (score ${item.score})`)
+  lines.push('Candidate carriers:')
+  for (const item of (draft.candidates.carriers ?? []).slice(0, 15)) lines.push(`- ${item.file}${item.line ? ':' + item.line : ''} [${item.kind}] ${item.name} (score ${item.score})`)
+  lines.push('Candidate methods:')
+  for (const item of (draft.candidates.methods ?? []).slice(0, 15)) lines.push(`- ${item.file}:${item.line} [${item.kind}] ${item.name} (score ${item.score})`)
+  lines.push('Candidate data structures:')
+  for (const item of (draft.candidates.dataStructures ?? []).slice(0, 15)) lines.push(`- ${item.file}:${item.line} [${item.kind}] ${item.name} (score ${item.score})`)
   lines.push('Empty plan skeleton:')
   lines.push(JSON.stringify(draft.skeleton, null, 2))
   return lines.join('\n')

@@ -3,13 +3,15 @@ import { collectRuleDiagnostics, collectSyntaxDiagnostics, formatDiagnostics } f
 import { contextAt, describeNode, extractOutline, formatContext, formatNode, formatOutline } from './outline.js'
 import { getPatterns, getRules, formatPatterns } from './patterns.js'
 import { formatPlanDraft, formatProjectProfile, formatImpact, buildProjectProfile, computeImpact, planDraft } from './project.js'
+import { analysisCacheStatus, clearAnalysisCache } from './cache.js'
 import { formatSearch, searchWorkspace } from './search.js'
 import { formatStatus, computeStatus } from './status.js'
 import { formatEditPreview, renamePreview, rewritePreview } from './edit.js'
 import { listLanguages } from './languages.js'
-import { DEFAULT_PLAN_PATH, readPlan, validateAndBaseline } from './plan.js'
+import { DEFAULT_PLAN_PATH, buildExecutionPlan, formatReview, readPlan, validateAndBaseline, validatePlanShape } from './plan.js'
 import { formatVerification, verifyPlan } from './verify.js'
 import { sessionCwd } from './service.js'
+import { buildGoalGraphMermaid } from './goal-graph.js'
 
 function requireString(value, name) {
   if (typeof value !== 'string' || value === '') throw new Error(`${name} is required`)
@@ -90,6 +92,27 @@ export async function runTreeSitterAction(analyzer, args) {
       const impact = await computeImpact(analyzer, { files, symbols, scope: args.scope })
       return { text: formatImpact(impact) }
     }
+    case 'cache': {
+      const operation = args.cache_action ?? 'status'
+      if (operation === 'clear') {
+        await clearAnalysisCache(analyzer)
+        return { text: 'Analysis cache cleared.' }
+      }
+      if (operation === 'refresh') {
+        const profile = await buildProjectProfile(analyzer, { scope: args.scope })
+        const cache = await analysisCacheStatus(analyzer)
+        return {
+          text: `Analysis cache refreshed: files=${profile.files.parsed}, entries=${cache.entries}, hits=${profile.cache.hits}, misses=${profile.cache.misses}, updated=${profile.cache.updated}`,
+        }
+      }
+      const status = await analysisCacheStatus(analyzer)
+      return {
+        text: [
+          `Analysis cache: ${status.path}`,
+          `version=${status.version}; entries=${status.entries}; updatedAt=${status.updatedAt ?? 'never'}; fingerprint=${status.fingerprint}`,
+        ].join('\n'),
+      }
+    }
     case 'check': {
       const resolved = analyzer.resolveInput(requireString(args.file_path, 'file_path'))
       let doc
@@ -145,7 +168,30 @@ export async function runDevAction(analyzer, args) {
       if (result.ok) {
         lines.push(`Baseline recorded at ${result.baseline.validatedAt}; files snapshotted: ${Object.keys(result.baseline.files).length}`)
       }
+      if (result.review !== undefined) {
+        lines.push('')
+        lines.push(formatReview(result.review))
+      }
       return { text: lines.join('\n') }
+    }
+    case 'review': {
+      const { plan, planRel } = await resolvePlanArgs(analyzer, args)
+      const result = await validatePlanShape(plan, analyzer)
+      return { text: `Plan: ${planRel}\n${formatReview(result.review)}` }
+    }
+    case 'execution': {
+      const { plan, planRel } = await resolvePlanArgs(analyzer, args)
+      const result = buildExecutionPlan(plan, analyzer)
+      if (!result.ok) return { text: `Plan: ${planRel}\nExecution plan failed:\n${result.errors.map(error => `- ${error}`).join('\n')}` }
+      const lines = [`Plan: ${planRel}`, 'Execution order:']
+      for (const item of result.execution) lines.push(`${item.order}. ${item.action} ${item.file}`)
+      lines.push('JSON:')
+      lines.push(JSON.stringify(result.execution, null, 2))
+      return { text: lines.join('\n') }
+    }
+    case 'graph': {
+      const { plan, planRel } = await resolvePlanArgs(analyzer, args)
+      return { text: `Plan: ${planRel}\n${buildGoalGraphMermaid(plan)}` }
     }
     case 'status': {
       const status = await computeStatus(analyzer, args.plan_path ?? DEFAULT_PLAN_PATH)
@@ -216,14 +262,15 @@ const COMMON_READ_PROPERTIES = {
 export function createTreeSitterTool(ctx, service, notifier) {
   return {
     name: 'tree_sitter',
-    description: 'Read-only tree-sitter structural analysis for application development. Use it to understand an existing project and locate code before planning or editing. Actions: languages; patterns; project (scope/detail) for a project profile; outline file_path; node file_path line column; search file_path with pattern or query (+language/capture/limit); context file_path line column; impact files/symbols; check file_path (+text) for syntax and rule diagnostics. Positions are 1-based line and column. Workspace .tree-sitter/patterns/*.json packs are included in patterns/search.',
+    description: 'Read-only tree-sitter structural analysis for application development. Use it to understand an existing project and locate code before planning or editing. Actions: languages; patterns; project (scope/detail) for a project profile; outline file_path; node file_path line column; search file_path with pattern or query (+language/capture/limit); context file_path line column; impact files/symbols; check file_path (+text) for syntax and rule diagnostics; cache with cache_action status|refresh|clear for the persistent AST-analysis cache. Positions are 1-based line and column. Workspace .tree-sitter/patterns/*.json packs are included in patterns/search.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['action'],
       properties: {
         ...COMMON_READ_PROPERTIES,
-        action: { type: 'string', required: true, enum: ['languages', 'patterns', 'project', 'outline', 'node', 'search', 'context', 'impact', 'check'] },
+        action: { type: 'string', required: true, enum: ['languages', 'patterns', 'project', 'outline', 'node', 'search', 'context', 'impact', 'check', 'cache'] },
+        cache_action: { type: 'string', enum: ['status', 'refresh', 'clear'], description: 'Cache operation for action=cache.' },
       },
     },
     output: OUTPUT,
@@ -241,13 +288,13 @@ export function createTreeSitterTool(ctx, service, notifier) {
 export function createTreeSitterDevTool(ctx, service, notifier) {
   return {
     name: 'tree_sitter_dev',
-    description: 'Plan, monitor, and verify development work with tree-sitter. Workflow: understand with tree_sitter; write a plan JSON to .tree-sitter/plan.json; call plan_validate to check it and record a baseline; call status while implementing; run tests; call verify with test evidence. Actions: plan_draft requirement (+scope) returns candidate facts and an empty plan skeleton; plan_validate plan_path or inline plan; status plan_path; verify plan_path + evidence. Plan fields: requirement, acceptance[{id,text,checks[]}], files[{path,change}], tasks[{id,title,files,acs,dependsOn}]. Check types: file, symbol, annotation, component, query, syntax, test. Test checks need evidence entries {acId, command, exitCode}. verify is structural plus caller-supplied test evidence; it does not run commands. No source files are written; only the plugin baseline under DSH_HOME.',
+    description: 'Plan, monitor, and verify development work with tree-sitter. Workflow: understand with tree_sitter; write a goal graph/plan JSON to .tree-sitter/plan.json; call plan_validate to check it and record a baseline; call execution to derive dependency-sorted file operations; implement; call status while working; run tests; call verify with test evidence. Actions: plan_draft requirement (+scope) returns candidate facts and an empty goal-graph skeleton; plan_validate plan_path or inline plan; review plan_path or inline plan; execution plan_path or inline plan; graph plan_path or inline plan returns Mermaid; status plan_path; verify plan_path + evidence. Goal graph fields: requirement, context[], clarifications[], roles[{id,name,responsibility,interactions[]}], dataStructures[{id,name,fields[]}], interactions[{id,name,from,to,dataStructures[]}], files[{path,change,dependsOn[],carriers[{id,role,kind,name}],methods[{id,interaction,carrier,name,inputs[],outputs[]}]}], execution[{order,file,action}], acceptance[{id,text,checks[]}], tasks[{id,title,files,acs,dependsOn}]. Check types: file, symbol, annotation, component, query, syntax, test. Test checks need evidence entries {acId, command, exitCode}. verify is structural plus caller-supplied test evidence; it does not run commands. No source files are written; only the plugin baseline under DSH_HOME.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['action'],
       properties: {
-        action: { type: 'string', required: true, enum: ['plan_draft', 'plan_validate', 'status', 'verify'] },
+        action: { type: 'string', required: true, enum: ['plan_draft', 'plan_validate', 'review', 'execution', 'graph', 'status', 'verify'] },
         requirement: { type: 'string', description: 'Requirement text for plan_draft.' },
         scope: { type: 'string', description: 'Workspace-relative directory scope.' },
         plan_path: { type: 'string', description: 'Plan path, default .tree-sitter/plan.json.' },
@@ -259,7 +306,7 @@ export function createTreeSitterDevTool(ctx, service, notifier) {
     guidance: {
       section: 'tree-sitter-workflow',
       order: 'TOOLS_SDK',
-      text: 'For application development use the tree-sitter loop: understand the existing project with tree_sitter (project/search/context/impact), write a plan JSON (requirement, acceptance checks, files, tasks) to .tree-sitter/plan.json, validate it with tree_sitter_dev plan_validate, implement, monitor with status, then run tests and call verify with evidence. Use tree_sitter_edit for previews only; apply changes with the standard edit tool.',
+      text: 'For application development use the tree-sitter loop: understand the existing project with tree_sitter (project/search/context/impact); write a goal graph to .tree-sitter/plan.json with roles, interactions, data structures, file carriers/methods, dependencies, acceptance checks and tasks; review it with tree_sitter_dev review; validate it with plan_validate; derive the dependency-sorted execution plan with execution; implement in that order; monitor with status; then run tests and call verify with evidence. Use tree_sitter_edit for previews only; apply changes with the standard edit tool.',
     },
     presentCall: args => ({ card: 'generic', title: `tree_sitter_dev | ${String(args?.action ?? 'action')}`, kind: args?.action === 'verify' ? 'read' : 'edit' }),
     async execute(args, exec) {

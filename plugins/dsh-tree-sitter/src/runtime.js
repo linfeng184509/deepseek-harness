@@ -1,7 +1,10 @@
 import { readFile } from 'node:fs/promises'
+import { readdirSync, statSync } from 'node:fs'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Parser, Language } from '../vendor/web-tree-sitter.js'
 import { LANGUAGES } from './languages.js'
+import { hashText } from './util.js'
 
 let initPromise
 const languageCache = new Map()
@@ -75,4 +78,27 @@ export function disposeRuntime() {
   parserCache.clear()
   languageCache.clear()
   initPromise = undefined
+}
+
+let fingerprintCache
+
+/** Fingerprint of the vendored grammar set, used to invalidate persistent caches. */
+export function parserFingerprint() {
+  if (fingerprintCache !== undefined) return fingerprintCache
+  const directory = fileURLToPath(new URL('../vendor/parsers/', import.meta.url))
+  const parts = []
+  try {
+    for (const name of readdirSync(directory).filter(entry => entry.endsWith('.wasm')).sort()) {
+      try {
+        const stat = statSync(path.join(directory, name))
+        parts.push(`${name}:${stat.size}`)
+      } catch {
+        parts.push(`${name}:missing`)
+      }
+    }
+  } catch {
+    parts.push('parsers:missing')
+  }
+  fingerprintCache = hashText(parts.join('|'))
+  return fingerprintCache
 }
