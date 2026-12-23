@@ -14,6 +14,13 @@ window.__ModuleLoader__.load({
       refresh: 'Refresh',
       project: 'Project',
       plan: 'Plan',
+      projectContext: 'Project context',
+      goalPlan: 'Goal graph & plan',
+      projectContextHint: 'AST coverage and available carriers for planning; the goal graph is the development target.',
+      parsed: 'parsed',
+      unsupported: 'unsupported',
+      skipped: 'skipped',
+      astSymbols: 'AST symbols',
       loading: 'Loading…',
       error: 'Unable to read the tree-sitter state.',
       noPlan: 'No active plan.',
@@ -61,6 +68,13 @@ window.__ModuleLoader__.load({
       refresh: '刷新',
       project: '项目',
       plan: '方案',
+      projectContext: '项目上下文',
+      goalPlan: '目标图与方案',
+      projectContextHint: 'AST 解析覆盖与可用于规划的载体；目标图才是开发目标。',
+      parsed: '已解析',
+      unsupported: '不支持',
+      skipped: '跳过',
+      astSymbols: 'AST 符号',
       loading: '加载中…',
       error: '无法读取 tree-sitter 状态。',
       noPlan: '当前没有方案。',
@@ -198,17 +212,20 @@ window.__ModuleLoader__.load({
       const docs = profile.docs ?? []
       const syntax = profile.syntax ?? []
       return h('section', null,
-        h('h2', { style: styles.h2 }, t('project')),
+        h('h2', { style: styles.h2 }, t('projectContext')),
         h('div', { style: styles.card },
+          h('p', { style: { ...styles.muted, margin: '0 0 8px' } }, t('projectContextHint')),
           h('div', { style: styles.grid },
             h(Metric, { label: t('files'), value: profile.files?.total ?? 0 }),
-            h(Metric, { label: t('symbols'), value: profile.symbols ?? 0 }),
+            h(Metric, { label: t('astSymbols'), value: profile.symbols ?? 0 }),
             h(Metric, { label: t('endpoints'), value: endpoints.length }),
             h(Metric, { label: t('components'), value: components.length }),
             h(Metric, { label: t('bpmn'), value: bpmn.length }),
             h(Metric, { label: t('docs'), value: docs.length }),
             h(Metric, { label: t('syntax'), value: syntax.length })),
-          h('p', { style: { ...styles.muted, margin: '8px 0 0' } }, languages)),
+          h('p', { style: { ...styles.muted, margin: '8px 0 0' } }, languages),
+          h('p', { style: { ...styles.muted, margin: '4px 0 0' } },
+            `${t('parsed')} ${profile.files?.parsed ?? 0} / ${profile.files?.total ?? 0} · ${t('unsupported')} ${profile.files?.unsupported ?? 0}${(profile.files?.skipped ?? 0) > 0 ? ` · ${t('skipped')} ${profile.files.skipped}` : ''}`)),
         components.length > 0 && h('div', { style: styles.card },
           h('h3', { style: styles.h3 }, t('components')),
           h('ul', { style: styles.list },
@@ -361,7 +378,7 @@ window.__ModuleLoader__.load({
     function PlanView({ plan, planError, t }) {
       if (plan === null || plan === undefined) {
         return h('section', null,
-          h('h2', { style: styles.h2 }, t('plan')),
+          h('h2', { style: styles.h2 }, t('goalPlan')),
           h('div', { style: styles.card },
             h('p', { style: { margin: 0 } }, t('noPlan')),
             h('p', { style: { ...styles.muted, margin: '4px 0 0' } }, t('noPlanHint')),
@@ -373,7 +390,7 @@ window.__ModuleLoader__.load({
       const diagnostics = plan.diagnostics ?? []
       const drift = plan.drift ?? {}
       return h('section', null,
-        h('h2', { style: styles.h2 }, t('plan')),
+        h('h2', { style: styles.h2 }, t('goalPlan')),
         h('div', { style: styles.card },
           h('p', { style: { margin: '0 0 8px' } },
             h('strong', null, t('requirement')), ': ', plan.requirement),
@@ -482,8 +499,9 @@ window.__ModuleLoader__.load({
         state === null
           ? h('p', { style: styles.muted }, t('loading'))
           : h('div', null,
+            state.plan && h(PlanView, { plan: state.plan, planError: state.planError, t }),
             h(ProjectView, { profile: state.profile, t }),
-            h(PlanView, { plan: state.plan, planError: state.planError, t })))
+            !state.plan && h(PlanView, { plan: state.plan, planError: state.planError, t })))
     }
 
     function PanelIcon({ size = 16 }) {
