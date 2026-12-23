@@ -75,6 +75,26 @@
 
 检查类型：`file`、`symbol`、`annotation`、`component`、`query`、`syntax`、`test`。`test` 检查不会执行命令，只接受调用方传入的 `{ "acId": "AC-2", "command": "npm test", "exitCode": 0 }` 证据。
 
+## Web 面板
+
+侧边栏会出现 **Tree-sitter 工作台** 入口。面板每 3 秒读取只读状态路由 `/tree-sitter/state`，展示：
+
+- 项目画像：文件/语言分布、符号数、端点、Vue/TSX 组件、BPMN 流程、文档和语法错误；
+- 当前方案：需求、任务进度、验收标准状态、计划文件状态、语法诊断和漂移；
+- 基线验证时间与方案变更警告。
+
+面板使用 DSH 主题变量，不修改工作区文件。Host 端按 `cwd` 校验工作区，并缓存项目画像 4 秒。
+
+## 主动通知
+
+插件监听 `fs/observed`。当工作区文件变化时，会对已跟踪的 Agent 做防抖（默认 800ms）方案检查；如果出现新的语法错误、AC 失败/阻塞、基线符号被删除、计划中的修改文件缺失或方案在验证后被修改，会通过 `agent.inject()` 注入一条有界提示。提示只在新问题集合出现时发送，避免重复。
+
+默认不唤醒空闲 Agent；把 `wake` 设为 `true` 时改用 `agent.followup()` 唤醒它。`notify: false` 可关闭主动通知。
+
+## 增量解析
+
+文件内容变化时，插件用 `tree.edit` 修改旧树的副本，再用旧树做增量解析；随后逐个命名节点校验索引和行列位置。校验失败（例如大段替换且编辑点前存在非 ASCII 时出现位置漂移）会自动回退为整棵重解析，保证结果正确。`incremental: false` 可关闭增量路径。
+
 ## 支持语言
 
 TypeScript、TSX、JavaScript/JSX、Vue SFC、HTML、CSS、Markdown、XML/BPMN、Java、Python、JSON。语法包随插件提供，按需懒加载。
@@ -88,7 +108,7 @@ action: install_bundle
 target: D:\browser_download\test\dsh-tree-sitter
 ```
 
-安装后注册三个工具：`tree_sitter`、`tree_sitter_dev`、`tree_sitter_edit`。无需新增预设。
+安装后注册三个工具：`tree_sitter`、`tree_sitter_dev`、`tree_sitter_edit`，并在 Web 侧边栏增加工作台面板。无需新增预设。
 
 ## 配置
 
@@ -100,6 +120,10 @@ target: D:\browser_download\test\dsh-tree-sitter
 | `matchLimit` | `200` | 查询匹配上限 |
 | `searchLimit` | `100` | 搜索结果上限 |
 | `cacheSize` | `80` | 文档树缓存条目数 |
+| `incremental` | `true` | 启用 `tree.edit` 增量解析（带位置校验和回退） |
+| `notify` | `true` | 文件变化时主动检查活动方案并注入提示 |
+| `wake` | `false` | 通知时唤醒空闲 Agent（`agent.followup`） |
+| `notifyDebounceMs` | `800` | 主动通知防抖间隔 |
 | `excludes` | 常见构建/依赖目录 | 额外跳过的目录名 |
 | `stateDir` | `$DSH_HOME/tree-sitter` | 方案基线状态目录（绝对路径） |
 
@@ -112,8 +136,8 @@ target: D:\browser_download\test\dsh-tree-sitter
 - 路径限制在会话工作区内，不加载工作区提供的 wasm。
 - 解析是语法级：没有类型解析、完整调用图或编译器级引用；`impact` 和 `rename` 是语法级结果，需要人工复核。
 - `verify` 不执行测试命令；运行时验证必须提供测试证据。
-- 没有实现 Web 面板和主动通知；`status` 是按需调用的。
-- 内容变化时整棵重解析；没有启用增量 `tree.edit`，以正确性优先。
+- Web 面板和主动通知都是只读的；主动通知依赖 Agent 已通过工具调用或 `agent/created` 被跟踪。
+- 增量解析会校验位置，校验失败自动回退全量解析；不会用错误的位置结果换取速度。
 - 语法包许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 `vendor/LICENSES/`。
 
 ## 开发

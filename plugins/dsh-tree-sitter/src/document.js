@@ -1,17 +1,44 @@
 import { parseText } from './runtime.js'
+import { parseTextWithOldTree } from './runtime.js'
 import { FENCE_LANGUAGE_MAP } from './languages.js'
-import { buildLineStarts, rangeFromIndices } from './position.js'
+import { buildLineStarts, indexToPosition, rangeFromIndices } from './position.js'
 import { findDescendant, walkNamed } from './util.js'
 
 const MAX_INJECTION_DEPTH = 2
 
 /** Parse a document and all injected virtual documents. */
-export async function parseDocument(filePath, text, languageId) {
-  const hostTree = await parseText(languageId, text)
+export async function parseDocument(filePath, text, languageId, options = {}) {
+  let hostTree
+  let incremental = false
+  const oldDoc = options.oldDoc
+  if (options.incremental !== false && oldDoc !== undefined && oldDoc.languageId === languageId && oldDoc.hostTree !== undefined) {
+    try {
+      const edit = computeMinimalEdit(oldDoc.text, text)
+      if (edit !== undefined) {
+        const oldCopy = oldDoc.hostTree.copy()
+        try {
+          oldCopy.edit(edit)
+          const candidate = await parseTextWithOldTree(languageId, text, oldCopy)
+          if (validateTreePositions(candidate, text)) {
+            hostTree = candidate
+            incremental = true
+          } else {
+            candidate.delete()
+          }
+        } finally {
+          oldCopy.delete()
+        }
+      }
+    } catch {
+      hostTree = undefined
+    }
+  }
+  if (hostTree === undefined) hostTree = await parseText(languageId, text)
   const doc = {
     filePath,
     text,
     languageId,
+    incremental,
     lineStarts: buildLineStarts(text),
     hostTree,
     host: {
@@ -27,6 +54,53 @@ export async function parseDocument(filePath, text, languageId) {
   }
   await collectInjections(doc, doc.host, 0)
   return doc
+}
+
+/** The single replacement edit between two strings, or undefined when identical. */
+export function computeMinimalEdit(oldText, newText) {
+  if (oldText === newText) return undefined
+  let prefix = 0
+  const maxPrefix = Math.min(oldText.length, newText.length)
+  while (prefix < maxPrefix && oldText.charCodeAt(prefix) === newText.charCodeAt(prefix)) prefix++
+  let suffix = 0
+  const maxSuffix = Math.min(oldText.length - prefix, newText.length - prefix)
+  while (suffix < maxSuffix && oldText.charCodeAt(oldText.length - 1 - suffix) === newText.charCodeAt(newText.length - 1 - suffix)) suffix++
+  const oldEnd = oldText.length - suffix
+  const newEnd = newText.length - suffix
+  const oldStarts = buildLineStarts(oldText)
+  const newStarts = buildLineStarts(newText)
+  return {
+    startIndex: prefix,
+    oldEndIndex: oldEnd,
+    newEndIndex: newEnd,
+    startPosition: zeroBased(indexToPosition(oldStarts, prefix)),
+    oldEndPosition: zeroBased(indexToPosition(oldStarts, oldEnd)),
+    newEndPosition: zeroBased(indexToPosition(newStarts, newEnd)),
+  }
+}
+
+function zeroBased(position) {
+  return { row: position.line - 1, column: position.column - 1 }
+}
+
+/** Validate that every named node position matches the text indices. */
+export function validateTreePositions(tree, text) {
+  const lineStarts = buildLineStarts(text)
+  const root = tree.rootNode
+  if (root.endIndex !== text.length) return false
+  const stack = [root]
+  let visited = 0
+  while (stack.length > 0) {
+    const node = stack.pop()
+    if (++visited > 200000) return false
+    if (node.startIndex < 0 || node.endIndex > text.length || node.startIndex > node.endIndex) return false
+    const start = indexToPosition(lineStarts, node.startIndex)
+    const end = indexToPosition(lineStarts, node.endIndex)
+    if (node.startPosition.row !== start.line - 1 || node.startPosition.column !== start.column - 1) return false
+    if (node.endPosition.row !== end.line - 1 || node.endPosition.column !== end.column - 1) return false
+    for (const child of node.namedChildren) stack.push(child)
+  }
+  return true
 }
 
 /** Delete all wasm trees owned by a document. */

@@ -8,7 +8,7 @@ const DEFAULT_EXCLUDES = [
   '.venv', '__pycache__', '.dsh', '.tree-sitter',
 ]
 
-const INTEGER_FIELDS = ['maxFiles', 'maxFileBytes', 'queryTimeoutMs', 'matchLimit', 'searchLimit', 'cacheSize']
+const INTEGER_FIELDS = ['maxFiles', 'maxFileBytes', 'queryTimeoutMs', 'matchLimit', 'searchLimit', 'cacheSize', 'notifyDebounceMs']
 
 /** Validate plugin configuration and apply defaults. */
 export function resolveSettings(config = {}) {
@@ -20,6 +20,10 @@ export function resolveSettings(config = {}) {
     matchLimit: 200,
     searchLimit: 100,
     cacheSize: 80,
+    incremental: true,
+    notify: true,
+    wake: false,
+    notifyDebounceMs: 800,
     excludes: [...DEFAULT_EXCLUDES],
     stateDir: undefined,
   }
@@ -36,6 +40,10 @@ export function resolveSettings(config = {}) {
   if (config.stateDir !== undefined) {
     if (typeof config.stateDir !== 'string' || config.stateDir === '' || !path.isAbsolute(config.stateDir)) throw new Error('tree-sitter: stateDir must be an absolute directory path')
     settings.stateDir = config.stateDir
+  }
+  for (const field of ['incremental', 'notify', 'wake']) {
+    if (config[field] !== undefined && typeof config[field] !== 'boolean') throw new Error(`tree-sitter: ${field} must be a boolean`)
+    if (config[field] !== undefined) settings[field] = config[field]
   }
   return settings
 }

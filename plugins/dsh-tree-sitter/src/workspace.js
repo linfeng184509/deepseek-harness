@@ -75,11 +75,23 @@ export class WorkspaceAnalyzer {
       this.docCache.set(normalized, cached)
       return cached.doc
     }
+    let doc
+    try {
+      doc = await parseDocument(normalized, text, languageId, {
+        oldDoc: cached?.doc,
+        incremental: this.settings.incremental,
+      })
+    } catch (error) {
+      if (cached !== undefined) {
+        this.docCache.delete(normalized)
+        disposeDocument(cached.doc)
+      }
+      throw error
+    }
     if (cached !== undefined) {
       this.docCache.delete(normalized)
       disposeDocument(cached.doc)
     }
-    const doc = await parseDocument(normalized, text, languageId)
     this.docCache.set(normalized, { hash, doc })
     while (this.docCache.size > this.settings.cacheSize) {
       const [oldestKey, oldest] = this.docCache.entries().next().value

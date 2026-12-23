@@ -213,7 +213,7 @@ const COMMON_READ_PROPERTIES = {
 }
 
 /** Build the read-only tree_sitter tool. */
-export function createTreeSitterTool(ctx, service) {
+export function createTreeSitterTool(ctx, service, notifier) {
   return {
     name: 'tree_sitter',
     description: 'Read-only tree-sitter structural analysis for application development. Use it to understand an existing project and locate code before planning or editing. Actions: languages; patterns; project (scope/detail) for a project profile; outline file_path; node file_path line column; search file_path with pattern or query (+language/capture/limit); context file_path line column; impact files/symbols; check file_path (+text) for syntax and rule diagnostics. Positions are 1-based line and column. Workspace .tree-sitter/patterns/*.json packs are included in patterns/search.',
@@ -230,6 +230,7 @@ export function createTreeSitterTool(ctx, service) {
     isConcurrencySafe: () => true,
     presentCall: args => ({ card: 'generic', title: `tree_sitter | ${String(args?.action ?? 'action')}`, kind: 'read' }),
     async execute(args, exec) {
+      notifier?.track(exec?.agent)
       const analyzer = service.analyzerFor(requireWorkingDirectory(ctx, exec))
       return await runTreeSitterAction(analyzer, args)
     },
@@ -237,7 +238,7 @@ export function createTreeSitterTool(ctx, service) {
 }
 
 /** Build the plan/monitor/verify tool. */
-export function createTreeSitterDevTool(ctx, service) {
+export function createTreeSitterDevTool(ctx, service, notifier) {
   return {
     name: 'tree_sitter_dev',
     description: 'Plan, monitor, and verify development work with tree-sitter. Workflow: understand with tree_sitter; write a plan JSON to .tree-sitter/plan.json; call plan_validate to check it and record a baseline; call status while implementing; run tests; call verify with test evidence. Actions: plan_draft requirement (+scope) returns candidate facts and an empty plan skeleton; plan_validate plan_path or inline plan; status plan_path; verify plan_path + evidence. Plan fields: requirement, acceptance[{id,text,checks[]}], files[{path,change}], tasks[{id,title,files,acs,dependsOn}]. Check types: file, symbol, annotation, component, query, syntax, test. Test checks need evidence entries {acId, command, exitCode}. verify is structural plus caller-supplied test evidence; it does not run commands. No source files are written; only the plugin baseline under DSH_HOME.',
@@ -262,6 +263,7 @@ export function createTreeSitterDevTool(ctx, service) {
     },
     presentCall: args => ({ card: 'generic', title: `tree_sitter_dev | ${String(args?.action ?? 'action')}`, kind: args?.action === 'verify' ? 'read' : 'edit' }),
     async execute(args, exec) {
+      notifier?.track(exec?.agent)
       const analyzer = service.analyzerFor(requireWorkingDirectory(ctx, exec))
       return await runDevAction(analyzer, args)
     },
@@ -269,7 +271,7 @@ export function createTreeSitterDevTool(ctx, service) {
 }
 
 /** Build the preview-only edit tool. */
-export function createTreeSitterEditTool(ctx, service) {
+export function createTreeSitterEditTool(ctx, service, notifier) {
   return {
     name: 'tree_sitter_edit',
     description: 'Preview-only tree-sitter rewrites. Never writes files. rewrite uses pattern or query with language and replacement (capture placeholders like $fn or $1; $0 is the whole match; capture selects the replaced capture). rename is a syntactic name-based rename in one file. Returns edits, a unified diff, and syntax diagnostics after reparsing. Apply with the standard edit tool.',
@@ -294,6 +296,7 @@ export function createTreeSitterEditTool(ctx, service) {
     isConcurrencySafe: () => true,
     presentCall: args => ({ card: 'generic', title: `tree_sitter_edit | ${String(args?.action ?? 'action')}`, kind: 'edit' }),
     async execute(args, exec) {
+      notifier?.track(exec?.agent)
       const analyzer = service.analyzerFor(requireWorkingDirectory(ctx, exec))
       return await runEditAction(analyzer, args)
     },

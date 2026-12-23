@@ -6,3 +6,7 @@
         maxFileBytes: 300000
         queryTimeoutMs: 2000
         matchLimit: 200
+        incremental: true
+        notify: true
+        wake: false
+        notifyDebounceMs: 800

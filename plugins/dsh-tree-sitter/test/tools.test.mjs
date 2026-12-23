@@ -16,7 +16,9 @@ test('plugin registers three tools and executes through the DSH tool surface', a
   apply(ctx, { stateDir: state })
   try {
     assert.deepEqual(tools.map(tool => tool.name), ['tree_sitter', 'tree_sitter_dev', 'tree_sitter_edit'])
-    assert.equal(listeners[0].event, 'fs/observed')
+    assert.ok(listeners.some(item => item.event === 'fs/observed'))
+    assert.ok(listeners.some(item => item.event === 'agent/created'))
+    assert.ok(listeners.some(item => item.event === 'agent/disposed'))
     assert.ok(tools.every(tool => tool.parameters.required.includes('action')))
     assert.ok(tools.every(tool => typeof tool.output.render === 'function'))
     const dev = tools.find(tool => tool.name === 'tree_sitter_dev')

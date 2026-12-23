@@ -59,6 +59,14 @@ export async function parseText(languageId, text) {
   return tree
 }
 
+/** Incrementally parse text using an edited copy of a previous tree. */
+export async function parseTextWithOldTree(languageId, text, oldTree) {
+  const parser = await getParser(languageId)
+  const tree = parser.parse(text, oldTree)
+  if (tree === null) throw new Error(`tree-sitter could not incrementally parse ${languageId}`)
+  return tree
+}
+
 /** Dispose parsers and grammars (plugin unload). */
 export function disposeRuntime() {
   for (const parser of parserCache.values()) {
