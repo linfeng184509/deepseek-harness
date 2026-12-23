@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Tree-sitter 工作台",
+    "description": "用 tree-sitter 结构查询、诊断和改写预览来了解现有项目、制定方案、监控执行，并验证需求与实现。"
+  }
+}

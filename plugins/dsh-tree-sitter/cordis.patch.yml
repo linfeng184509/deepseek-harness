@@ -1,0 +1,8 @@
+- insert:
+    - id: tree-sitter
+      name: '@local/dsh-tree-sitter'
+      config:
+        maxFiles: 2000
+        maxFileBytes: 300000
+        queryTimeoutMs: 2000
+        matchLimit: 200

@@ -1,0 +1,70 @@
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { Parser, Language } from '../vendor/web-tree-sitter.js'
+import { LANGUAGES } from './languages.js'
+
+let initPromise
+const languageCache = new Map()
+const parserCache = new Map()
+
+/** Initialize the web-tree-sitter wasm runtime once. */
+export function initRuntime() {
+  if (initPromise === undefined) {
+    initPromise = Parser.init({
+      locateFile: name => fileURLToPath(new URL(`../vendor/${name}`, import.meta.url)),
+    })
+    initPromise.catch(() => {
+      initPromise = undefined
+    })
+  }
+  return initPromise
+}
+
+/** Load one grammar wasm, caching by language id. */
+export async function loadLanguage(languageId) {
+  const pack = LANGUAGES[languageId]
+  if (pack === undefined) throw new Error(`Unsupported language: ${languageId}`)
+  let pending = languageCache.get(languageId)
+  if (pending === undefined) {
+    pending = (async () => {
+      await initRuntime()
+      const bytes = await readFile(fileURLToPath(new URL(`../vendor/parsers/${pack.asset}`, import.meta.url)))
+      return Language.load(bytes)
+    })()
+    pending.catch(() => {
+      if (languageCache.get(languageId) === pending) languageCache.delete(languageId)
+    })
+    languageCache.set(languageId, pending)
+  }
+  return pending
+}
+
+/** One parser per language, reused synchronously. */
+export async function getParser(languageId) {
+  let parser = parserCache.get(languageId)
+  if (parser === undefined) {
+    const language = await loadLanguage(languageId)
+    parser = new Parser()
+    parser.setLanguage(language)
+    parserCache.set(languageId, parser)
+  }
+  return parser
+}
+
+/** Parse text with a language. The caller owns the returned tree. */
+export async function parseText(languageId, text) {
+  const parser = await getParser(languageId)
+  const tree = parser.parse(text)
+  if (tree === null) throw new Error(`tree-sitter could not parse ${languageId}`)
+  return tree
+}
+
+/** Dispose parsers and grammars (plugin unload). */
+export function disposeRuntime() {
+  for (const parser of parserCache.values()) {
+    try { parser.delete() } catch { /* already disposed */ }
+  }
+  parserCache.clear()
+  languageCache.clear()
+  initPromise = undefined
+}

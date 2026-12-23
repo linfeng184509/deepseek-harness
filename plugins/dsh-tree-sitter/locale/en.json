@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Tree-sitter workbench",
+    "description": "Understand an existing project, plan changes, monitor execution, and verify requirements with tree-sitter structure queries, diagnostics, and preview rewrites."
+  }
+}
