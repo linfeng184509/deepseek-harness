@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
       panel: 'Tree-sitter workbench',
       title: 'Tree-sitter workbench',
       subtitle: 'Project structure, plan progress, and verification status from tree-sitter.',
+      workspace: 'Workspace',
       refresh: 'Refresh',
       project: 'Project',
       plan: 'Plan',
@@ -56,6 +57,7 @@ window.__ModuleLoader__.load({
       panel: 'Tree-sitter 工作台',
       title: 'Tree-sitter 工作台',
       subtitle: '项目结构、方案进度与验证状态。',
+      workspace: '工作区',
       refresh: '刷新',
       project: '项目',
       plan: '方案',
@@ -112,6 +114,13 @@ window.__ModuleLoader__.load({
       header: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px', marginBottom: '12px' },
       title: { fontSize: '18px', margin: 0, fontWeight: 600 },
       subtitle: { margin: '4px 0 0', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
+      path: {
+        margin: '4px 0 0',
+        color: 'var(--dsw-alias-label-secondary)',
+        fontSize: '12px',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        wordBreak: 'break-all',
+      },
       h2: { fontSize: '14px', margin: '16px 0 8px', fontWeight: 600 },
       h3: { fontSize: '13px', margin: '12px 0 6px', fontWeight: 600 },
       card: {
@@ -431,6 +440,7 @@ window.__ModuleLoader__.load({
       const [state, setState] = React.useState(null)
       const [error, setError] = React.useState('')
       const [reload, setReload] = React.useState(0)
+      const workspacePath = state?.root ?? cwd ?? ''
       React.useEffect(() => {
         let alive = true
         let timer
@@ -461,7 +471,8 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.header },
           h('div', null,
             h('h1', { style: styles.title }, t('title')),
-            h('p', { style: styles.subtitle }, t('subtitle'))),
+            h('p', { style: styles.subtitle }, t('subtitle')),
+            workspacePath !== '' && h('p', { style: styles.path }, `${t('workspace')}: ${workspacePath}`)),
           h('button', {
             type: 'button',
             style: styles.button,
